@@ -174,11 +174,14 @@ export function limparTask(t, workspace = "") {
     list: t.list?.name || "",
     listId: t.list?.id || "",
     folder: t.folder?.hidden ? "" : t.folder?.name || "",
+    folderId: t.folder?.hidden ? "" : t.folder?.id || "",
     space: t.space?.name || t.space?.id || "",
+    spaceId: t.space?.id || "",
     workspace,
     tags: (t.tags || []).map((tag) => tag.name),
     subtarefa: Boolean(t.parent),
     assignees: (t.assignees || []).map((a) => a.username || a.email || ""),
+    assigneesIds: (t.assignees || []).map((a) => String(a.id)),
     description: t.description || t.text_content || "",
   };
 }
@@ -192,35 +195,76 @@ export async function buscarUsuario() {
   return { id: u.id, nome: u.username || "", email: u.email || "", iniciais: u.initials || "" };
 }
 
+// /team devolve workspaces e membros na mesma chamada. Guardo por 10 min:
+// a lista de gente quase nunca muda e cada troca de filtro chamava /team de novo.
+let _times = { em: 0, valor: null };
+
+async function carregarTimes() {
+  if (_times.valor && Date.now() - _times.em < 600000) return _times.valor;
+  const brutos = (await cu("/team"))?.teams || [];
+  const times = brutos.map((t) => ({
+    id: String(t.id),
+    nome: t.name || "",
+    membros: (t.members || []).map((m) => ({
+      id: String(m.user?.id),
+      nome: m.user?.username || m.user?.email || "",
+      iniciais: m.user?.initials || "",
+    })).filter((m) => m.id && m.nome),
+  }));
+  _times = { em: Date.now(), valor: times };
+  return times;
+}
+
 export async function buscarWorkspaces() {
   if (cfg.mock) return mock.workspaces;
-  const times = ((await cu("/team"))?.teams || []).map((t) => ({ id: String(t.id), nome: t.name || "" }));
+  const times = (await carregarTimes()).map((t) => ({ id: t.id, nome: t.nome }));
   if (!times.length) throw new ErroHttp(403, "O token nao tem acesso a nenhum workspace", "");
   return cfg.teamId ? times.filter((t) => t.id === cfg.teamId) : times;
 }
 
-export async function buscarTasks({ fechadas = false, subtarefas = true } = {}) {
+/** Gente dos workspaces ativos, sem repetir, em ordem alfabetica. */
+export async function buscarMembros() {
+  if (cfg.mock) return mock.membros;
+  const ativos = new Set((await buscarWorkspaces()).map((w) => w.id));
+  const mapa = new Map();
+  for (const t of await carregarTimes()) {
+    if (!ativos.has(t.id)) continue;
+    for (const m of t.membros) mapa.set(m.id, m);
+  }
+  return [...mapa.values()].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+}
+
+/**
+ * quem: "eu" (padrao), "todos" ou o id de uma pessoa.
+ * Para os outros, o ClickUp devolve as mais mexidas primeiro; se bater no teto de
+ * paginas, `truncado` avisa que ficou coisa velha de fora.
+ */
+export async function coletarTasks({ fechadas = false, subtarefas = true, quem = "eu" } = {}) {
   if (cfg.mock) {
-    return mock.tasks
+    const lista = mock.tasks
       .filter((t) => fechadas || (t.statusType !== "closed" && t.statusType !== "done"))
       .filter((t) => subtarefas || !t.subtarefa)
+      .filter((t) => quem === "todos" || (t.assigneesIds || ["1"]).includes(quem === "eu" ? "1" : quem))
       .map((t) => ({ ...t, prazo: classificarPrazo(t.dueDate) }));
+    return { tasks: lista, truncado: false };
   }
 
   const usuario = await buscarUsuario();
   const workspaces = await buscarWorkspaces();
   const tasks = [];
   const vistos = new Set();
+  let truncado = false;
 
   for (const ws of workspaces) {
+    let terminou = false;
     for (let pagina = 0; pagina < MAX_PAGINAS; pagina++) {
       const qs = new URLSearchParams({
-        "assignees[]": String(usuario.id),
         include_closed: fechadas ? "true" : "false",
         subtasks: subtarefas ? "true" : "false",
         order_by: "updated",
         page: String(pagina),
       });
+      if (quem !== "todos") qs.set("assignees[]", quem === "eu" ? String(usuario.id) : String(quem));
       const dados = await cu("/team/" + ws.id + "/task?" + qs.toString());
       const lote = dados?.tasks || [];
       for (const t of lote) {
@@ -228,10 +272,15 @@ export async function buscarTasks({ fechadas = false, subtarefas = true } = {}) 
         vistos.add(t.id);
         tasks.push(limparTask(t, ws.nome));
       }
-      if (!lote.length || dados?.last_page) break;
+      if (!lote.length || dados?.last_page) { terminou = true; break; }
     }
+    if (!terminou) truncado = true;
   }
-  return tasks;
+  return { tasks, truncado };
+}
+
+export async function buscarTasks(opcoes = {}) {
+  return (await coletarTasks(opcoes)).tasks;
 }
 
 export async function buscarTask(id) {
@@ -250,6 +299,23 @@ export async function buscarTask(id) {
     fechada: s.status?.type === "closed" || s.status?.type === "done",
   }));
   return task;
+}
+
+/**
+ * Tudo da tarefa num objeto so, pronto pra copiar: campos, descricao em markdown,
+ * subtarefas com id e comentarios com autor, data e id. Comentario que falha nao
+ * derruba a tarefa: vem vazio e `comentariosErro` explica.
+ */
+export async function buscarTaskCompleta(id) {
+  const task = await buscarTask(id);
+  let comentarios = [];
+  let comentariosErro = "";
+  try {
+    comentarios = await buscarComentariosDaTask(id, { max: 100 });
+  } catch (e) {
+    comentariosErro = e.message || "falha ao ler comentarios";
+  }
+  return { ...task, comentarios, comentariosErro };
 }
 
 export async function statusesDaLista(listId) {
@@ -310,6 +376,10 @@ const dia = 86400000;
 export const mock = {
   usuario: { id: 1, nome: "Voce", email: "voce@exemplo.com", iniciais: "V" },
   workspaces: [{ id: "90133024554", nome: "Workspace de exemplo" }],
+  membros: [
+    { id: "1", nome: "Voce", iniciais: "V" },
+    { id: "2", nome: "Pedro", iniciais: "P" },
+  ],
   statuses: [
     { nome: "aberto", cor: "#8B90A0", tipo: "open" },
     { nome: "em progresso", cor: "#5B9FD6", tipo: "custom" },
@@ -324,7 +394,7 @@ export const mock = {
       statusColor: "#5B9FD6", priority: "high", dueDate: Date.now() - 2 * dia, updated: Date.now() - 3600000,
       created: Date.now() - 12 * dia, list: "Sprint 12", listId: "1", folder: "Gift Catcher",
       space: "Produtos", workspace: "Workspace de exemplo", tags: ["backend"], subtarefa: false,
-      assignees: ["Voce", "Pedro"],
+      assignees: ["Voce", "Pedro"], assigneesIds: ["1", "2"],
       description: "## Regra\nLimitar **um brinde por CPF** por ativacao.\n\n- Validar no `POST /resgate`\n- Contador em Redis com TTL do evento",
     },
     {
@@ -332,14 +402,14 @@ export const mock = {
       status: "aberto", statusType: "open", statusColor: "#8B90A0", priority: "urgent",
       dueDate: Date.now() + 3600000, updated: Date.now() - 9 * dia, created: Date.now() - 30 * dia,
       list: "Backlog", listId: "2", folder: "", space: "Clientes", workspace: "Workspace de exemplo",
-      tags: ["kiosk"], subtarefa: true, assignees: ["Voce"], description: "",
+      tags: ["kiosk"], subtarefa: true, assignees: ["Voce"], assigneesIds: ["1"], description: "",
     },
     {
       id: "86ak74kz9", customId: "", name: "Revisar copy da tela de agradecimento", url: "",
       status: "em revisao", statusType: "custom", statusColor: "#E5A100", priority: "normal",
       dueDate: Date.now() + 3 * dia, updated: Date.now() - 2 * dia, created: Date.now() - 5 * dia,
       list: "Sprint 12", listId: "1", folder: "Gift Catcher", space: "Produtos",
-      workspace: "Workspace de exemplo", tags: [], subtarefa: false, assignees: ["Voce"],
+      workspace: "Workspace de exemplo", tags: [], subtarefa: false, assignees: ["Voce"], assigneesIds: ["1"],
       description: "Texto atual esta generico demais. Ver referencia em https://exemplo.com/copy",
     },
     {
@@ -347,7 +417,7 @@ export const mock = {
       status: "aberto", statusType: "open", statusColor: "#8B90A0", priority: "",
       dueDate: null, updated: Date.now() - 21 * dia, created: Date.now() - 60 * dia,
       list: "Infra", listId: "3", folder: "", space: "Produtos", workspace: "Workspace de exemplo",
-      tags: ["infra"], subtarefa: false, assignees: ["Voce"], description: "",
+      tags: ["infra"], subtarefa: false, assignees: ["Voce"], assigneesIds: ["1"], description: "",
     },
   ],
 };
@@ -404,8 +474,9 @@ export async function buscarTasksAtualizadasDesde(desde, { max = MAX_TASKS_DAILY
   return tasks.slice(0, max);
 }
 
-/** Comentarios de uma tarefa, ja normalizados. Pagina unica, os mais recentes. */
-export async function buscarComentariosDaTask(id) {
+/** Comentarios de uma tarefa, ja normalizados, do mais antigo pro mais novo.
+    O ClickUp entrega 25 por pagina, do mais novo pro mais antigo; pagino ate `max`. */
+export async function buscarComentariosDaTask(id, { max = 25 } = {}) {
   if (cfg.mock) {
     return (mock.comentarios[id] || []).map((c, i) => ({
       id: "mock-" + id + "-" + i,
@@ -415,15 +486,27 @@ export async function buscarComentariosDaTask(id) {
       userNome: mock.usuario.nome,
     }));
   }
-  const dados = await cu("/task/" + encodeURIComponent(id) + "/comment");
-  return (dados?.comments || []).map((c) => ({
-    id: String(c.id || ""),
-    // comment_text vem pronto; o array comment e o formato em blocos
-    texto: c.comment_text || (Array.isArray(c.comment) ? c.comment.map((p) => p.text || "").join("") : ""),
-    em: Number(c.date || 0),
-    userId: c.user?.id ?? null,
-    userNome: c.user?.username || c.user?.email || "",
-  }));
+  const saida = [];
+  let cursor = "";
+  while (saida.length < max) {
+    const dados = await cu("/task/" + encodeURIComponent(id) + "/comment" + cursor);
+    const lote = dados?.comments || [];
+    for (const c of lote) {
+      saida.push({
+        id: String(c.id || ""),
+        // comment_text vem pronto; o array comment e o formato em blocos
+        texto: c.comment_text || (Array.isArray(c.comment) ? c.comment.map((p) => p.text || "").join("") : ""),
+        em: Number(c.date || 0),
+        userId: c.user?.id ?? null,
+        userNome: c.user?.username || c.user?.email || "",
+      });
+    }
+    // sem pagina cheia nao ha o que buscar; so a daily (max 25) para na primeira
+    if (lote.length < 25 || max <= 25) break;
+    const ultimo = lote[lote.length - 1];
+    cursor = "?start=" + encodeURIComponent(ultimo.date) + "&start_id=" + encodeURIComponent(ultimo.id);
+  }
+  return saida.sort((a, b) => a.em - b.em).slice(0, max);
 }
 
 /**

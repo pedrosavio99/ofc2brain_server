@@ -10,8 +10,11 @@ var BASE = "/trabalho/api";
    ============================================================ */
 var S = {
   tasks: [], prazos: {}, atividade: {}, usuario: null,
-  filtroPrazo: "", periodo: 0, fechadas: false, subtarefas: true,
-  agrupar: "prazo", busca: "",
+  /* Vista inicial: por status, so o que mexeu nos ultimos 7 dias. E o que mais se usa. */
+  filtroPrazo: "", periodo: 7, fechadas: false, subtarefas: true,
+  agrupar: "status", busca: "",
+  quem: "eu", membros: [], projeto: "", truncado: false,
+  respProjeto: "todos", quemCarregado: "eu",
   selecionadas: new Set(), visiveis: [],
   detalhes: new Map(), somenteLeitura: false, temGroq: false,
   carregando: true, carregadoEm: 0, doCache: false, erro: null,
@@ -50,6 +53,23 @@ function statusDisponiveis() {
 }
 
 var $ = function (s) { return document.querySelector(s); };
+
+/* Na aba Projeto o servidor traz as tarefas de todo mundo e quem filtra o responsavel
+   e o cliente (S.respProjeto), instantaneo. Nas outras abas vale Minhas/Equipe. */
+function quemEfetivo() { return S.agrupar === "projeto" ? "todos" : S.quem; }
+
+function idEu() { return S.usuario && S.usuario.id != null ? String(S.usuario.id) : ""; }
+
+function porResponsavel(lista) {
+  if (S.agrupar !== "projeto" || S.respProjeto === "todos") return lista;
+  var alvo = S.respProjeto === "eu" ? idEu() : S.respProjeto;
+  return lista.filter(function (t) { return (t.assigneesIds || []).indexOf(alvo) !== -1; });
+}
+
+function garantirMembros() {
+  if (S.membros.length) return;
+  api("/membros").then(function (r) { S.membros = r.membros || []; render(); }).catch(function () {});
+}
 
 var esc = function (s) {
   return String(s == null ? "" : s)
@@ -250,7 +270,43 @@ function renderFiltros() {
       "</div></div>";
   }
 
+  /* So na aba Equipe: de quem sao as tarefas. Em Minhas isso nao existe. */
+  var blocoPessoa = "";
+  if (S.agrupar !== "projeto" && S.quem !== "eu") {
+    var chipsPessoa = chip("Todos", S.quem === "todos", "data-pessoa", "todos", "", null) +
+      S.membros.map(function (m) { return chip(m.nome, S.quem === m.id, "data-pessoa", m.id, "", null); }).join("");
+    blocoPessoa = '<p class="tr-rot-filtro">Pessoa</p>' +
+      '<div class="faixa-chips"><div class="chips">' + chipsPessoa + "</div></div>" +
+      (S.truncado ? '<p class="tr-recado">Muitas tarefas: mostrei as mais recentes. Escolha uma pessoa ou use o filtro de 7 dias para ver tudo.</p>' : "");
+  }
+
+  /* So na aba Projeto: escolher um projeto mostra as tarefas dele e nada mais. */
+  var blocoProjeto = "";
+  if (S.agrupar === "projeto") {
+    var doResp = porResponsavel(S.tasks);
+    var mapaProj = new Map();
+    doResp.forEach(function (t) {
+      var k = t.folder || t.list || "Sem projeto";
+      mapaProj.set(k, (mapaProj.get(k) || 0) + 1);
+    });
+    var chipsResp = chip("Todos", S.respProjeto === "todos", "data-resp", "todos", "", null) +
+      chip("Atribuídas a mim", S.respProjeto === "eu", "data-resp", "eu", "", null) +
+      S.membros.filter(function (m) { return m.id !== idEu(); }).map(function (m) {
+        return chip(m.nome, S.respProjeto === m.id, "data-resp", m.id, "", null);
+      }).join("");
+    var chipsProj = chip("Todos", !S.projeto, "data-projeto", "", "", doResp.length) +
+      Array.from(mapaProj.keys()).sort(function (a, b) { return a.localeCompare(b, "pt-BR"); })
+        .map(function (k) { return chip(k, S.projeto === k, "data-projeto", k, "", mapaProj.get(k)); }).join("");
+    blocoProjeto = '<p class="tr-rot-filtro">Responsável</p>' +
+      '<div class="faixa-chips"><div class="chips">' + chipsResp + "</div></div>" +
+      '<p class="tr-rot-filtro">Projeto</p>' +
+      '<div class="faixa-chips"><div class="chips">' + chipsProj + "</div></div>" +
+      (S.truncado ? '<p class="tr-recado">Muitas tarefas: mostrei as mais recentes. Use o filtro de 7 dias para ver tudo.</p>' : "");
+  }
+
   $("#filtros").innerHTML =
+    blocoPessoa +
+    blocoProjeto +
     blocoStatus +
     '<p class="tr-rot-filtro">Prazo</p>' +
     '<div class="faixa-chips"><div class="chips">' + linhaPrazo + "</div></div>" +
@@ -266,6 +322,7 @@ function renderFiltros() {
 function chaveGrupo(t) {
   if (S.agrupar === "prazo") return NOME_PRAZO[t.prazo] || t.prazo;
   if (S.agrupar === "status") return t.status;
+  if (S.agrupar === "projeto") return t.folder || t.list || "Sem projeto";
   if (S.agrupar === "space") return t.space || "Sem espaço";
   return t.list || "Sem lista";
 }
@@ -297,6 +354,7 @@ function cartao(t) {
   var pe = [];
   t.tags.slice(0, 3).forEach(function (tag) { pe.push('<span class="tag">' + esc(tag) + "</span>"); });
   if (t.updated) pe.push("<span>" + esc(desdeQuando(t.updated)) + "</span>");
+  if (quemEfetivo() !== "eu" && t.assignees.length) pe.unshift("<span>👤 " + esc(t.assignees.join(", ")) + "</span>");
 
   var marcada = S.selecionadas.has(t.id);
   return '<div class="nota tr-tarefa' + (marcada ? " marcada" : "") + '" style="--cor-area:' + corGrupo(t) + '">' +
@@ -316,19 +374,25 @@ function esqueletos() {
 }
 
 function filtradas() {
-  var lista = S.tasks;
+  var lista = porResponsavel(S.tasks);
   if (S.agrupar === "status" && S.statusOcultos.size) {
     lista = lista.filter(function (t) { return !S.statusOcultos.has(t.status || "sem status"); });
+  }
+  if (S.agrupar === "projeto" && S.projeto) {
+    lista = lista.filter(function (t) { return (t.folder || t.list || "Sem projeto") === S.projeto; });
   }
   var termo = S.busca.toLowerCase().trim();
   if (!termo) return lista;
   return lista.filter(function (t) {
-    return [t.name, t.list, t.folder, t.space, t.status, t.id, t.customId, t.tags.join(" ")]
+    return [t.name, t.list, t.folder, t.space, t.status, t.id, t.customId, t.tags.join(" "), t.assignees.join(" ")]
       .join(" ").toLowerCase().indexOf(termo) !== -1;
   });
 }
 
 function render() {
+  var escondeQuem = S.agrupar === "projeto";
+  if ($("#abasQuem").hidden && !escondeQuem) requestAnimationFrame(moverIndicadores);
+  $("#abasQuem").hidden = escondeQuem;
   atualizarResumo();
   renderFiltros();
   var alvo = $("#conteudo");
@@ -368,7 +432,7 @@ function render() {
   alvo.innerHTML = html;
 
   // anima so quando a vista muda de verdade, senao filtrar faz tudo re-animar
-  var chave = [S.agrupar, S.busca, S.filtroPrazo, S.periodo, S.fechadas, S.subtarefas,
+  var chave = [S.agrupar, S.quem, S.projeto, S.respProjeto, S.busca, S.filtroPrazo, S.periodo, S.fechadas, S.subtarefas,
     Array.from(S.statusOcultos).sort().join(",")].join("|");
   if (chave !== render._vista) {
     render._vista = chave;
@@ -406,6 +470,61 @@ function pintarBarraSel() {
 }
 
 /* ============================================================
+   Copiar a tarefa inteira
+   ============================================================ */
+function dataHora(ms) {
+  if (!ms) return "";
+  var d = new Date(Number(ms));
+  return d.toLocaleDateString("pt-BR") + " " + hora(d.getTime());
+}
+
+/* Markdown puro, com todos os ids: da tarefa, das subtarefas e de cada comentario.
+   E o que cola bem em outra ferramenta, em issue, em prompt de IA. */
+function tarefaEmTexto(t, d) {
+  d = d || {};
+  var desc = String(d.description || t.description || "").trim();
+  var L = [];
+  L.push("# " + t.name, "");
+  L.push("- ID: " + t.id + (t.customId ? " (custom: " + t.customId + ")" : ""));
+  if (t.url) L.push("- URL: " + t.url);
+  L.push("- Status: " + t.status);
+  if (t.priority) L.push("- Prioridade: " + t.priority);
+  if (t.dueDate) L.push("- Prazo: " + new Date(t.dueDate).toLocaleDateString("pt-BR"));
+  if (t.assignees && t.assignees.length) L.push("- Responsáveis: " + t.assignees.join(", "));
+  var onde = [t.space, t.folder, t.list].filter(Boolean).join(" > ");
+  if (onde) L.push("- Onde: " + onde + (t.listId ? " (lista " + t.listId + ")" : ""));
+  if (t.tags && t.tags.length) L.push("- Tags: " + t.tags.join(", "));
+  if (t.created) L.push("- Criada: " + dataHora(t.created));
+  if (t.updated) L.push("- Atualizada: " + dataHora(t.updated));
+  L.push("", "## Descrição", "", desc || "(sem descrição)");
+
+  if (d.subtasks && d.subtasks.length) {
+    L.push("", "## Subtarefas (" + d.subtasks.length + ")", "");
+    d.subtasks.forEach(function (s) {
+      L.push("- [" + (s.fechada ? "x" : " ") + "] " + s.name + " (id: " + s.id + (s.status ? ", " + s.status : "") + ")");
+    });
+  }
+
+  var cs = d.comentarios || [];
+  L.push("", "## Comentários (" + cs.length + ")");
+  if (d.comentariosErro) L.push("", "(não consegui ler os comentários: " + d.comentariosErro + ")");
+  cs.forEach(function (c) {
+    L.push("", "### " + (c.userNome || "?") + " · " + dataHora(c.em) + " (comentário " + c.id + ")", "", String(c.texto || "").trim());
+  });
+  return L.join("\n").trim() + "\n";
+}
+
+function tarefaEmJson(t, d) {
+  d = d || {};
+  var out = {};
+  for (var k in t) out[k] = t[k];
+  out.description = String(d.description || t.description || "");
+  out.subtasks = d.subtasks || [];
+  out.comentarios = d.comentarios || [];
+  return JSON.stringify(out, null, 2);
+}
+
+/* ============================================================
    Detalhe da tarefa
    ============================================================ */
 function corpoDetalhe(id) {
@@ -423,7 +542,7 @@ function corpoDetalhe(id) {
     '</div><div class="detalhe-bloco">' +
     '<p class="detalhe-rot">Situação</p>' +
     '<div class="tr-selos">' + selosDaTarefa(t) +
-      (t.assignees.length > 1 ? '<span class="tag">com ' + esc(t.assignees.join(", ")) + "</span>" : "") +
+      (t.assignees.length ? '<span class="tag">👤 ' + esc(t.assignees.join(", ")) + "</span>" : "") +
       (t.updated ? '<span class="tag">' + esc(desdeQuando(t.updated)) + "</span>" : "") +
     "</div></div>" +
     '<div class="detalhe-bloco"><p class="detalhe-rot">Descrição</p>' +
@@ -437,7 +556,24 @@ function corpoDetalhe(id) {
       : "") +
   "</div>";
 
-  blocos += '<div class="tr-acoes">' +
+  if (d) {
+    var cs = d.comentarios || [];
+    blocos += '<div class="detalhe-bloco" style="margin-top:16px"><p class="detalhe-rot">Comentários (' + cs.length + ")</p>" +
+      (d.comentariosErro ? '<p class="tr-recado ruim">Não consegui ler os comentários: ' + esc(d.comentariosErro) + "</p>" : "") +
+      (cs.length
+        ? '<div class="tr-comentarios">' + cs.map(function (c) {
+            return '<div class="tr-coment"><p class="tr-coment-cab"><strong>' + esc(c.userNome || "?") + "</strong> · " +
+              esc(dataHora(c.em)) + "</p>" +
+              '<div class="tr-desc">' + markdown(c.texto) + "</div></div>";
+          }).join("") + "</div>"
+        : (d.comentariosErro ? "" : '<p class="tr-desc tr-vazio-txt">Sem comentários.</p>')) +
+    "</div>";
+  }
+
+  blocos += '<div class="tr-acoes" style="margin-top:16px">' +
+    '<button class="btn" data-copiar-tudo="' + esc(id) + '"' + (d ? "" : " disabled") + ">" +
+      (d ? "Copiar tarefa inteira" : "Carregando…") + "</button>" +
+    '<button class="btn btn-suave" data-copiar-json="' + esc(id) + '"' + (d ? "" : " disabled") + ">Copiar JSON</button>" +
     '<button class="btn btn-suave" data-copiar="' + esc(id) + '">Copiar [CU-' + esc(id) + "]</button>" +
     (t.url ? '<a class="btn btn-suave" href="' + esc(t.url) + '" target="_blank" rel="noopener">Abrir no ClickUp</a>' : "") +
   "</div>";
@@ -467,25 +603,28 @@ function corpoDetalhe(id) {
   return blocos;
 }
 
-function abrirTarefa(id) {
-  var t = null;
-  S.tasks.forEach(function (x) { if (x.id === id) t = x; });
-  if (!t) return;
-  abrirSheet(t.name, corpoDetalhe(id));
-
-  if (S.detalhes.has(id)) return;
-  api("/tasks/" + encodeURIComponent(id)).then(function (detalhe) {
+/* Busca descricao, subtarefas, comentarios e status validos, e repinta o sheet se
+   ele ainda estiver nessa tarefa. Separada porque tambem roda depois de mudar status. */
+function carregarDetalhe(id, nome) {
+  return api("/tasks/" + encodeURIComponent(id)).then(function (detalhe) {
     if (S.somenteLeitura) return detalhe;
     return api("/tasks/" + encodeURIComponent(id) + "/statuses")
       .then(function (st) { detalhe.statuses = st; return detalhe; })
       .catch(function () { return detalhe; });
   }).then(function (detalhe) {
     S.detalhes.set(id, detalhe);
-    // so repinta se o sheet ainda esta nessa tarefa
-    if ($("#sheet").classList.contains("aberto") && $("#sheetTitulo").textContent === t.name) {
+    if ($("#sheet").classList.contains("aberto") && $("#sheetTitulo").textContent === nome) {
       $("#sheetCorpo").innerHTML = corpoDetalhe(id);
     }
   }).catch(function () { /* fica com a descricao curta que veio na listagem */ });
+}
+
+function abrirTarefa(id) {
+  var t = null;
+  S.tasks.forEach(function (x) { if (x.id === id) t = x; });
+  if (!t) return;
+  abrirSheet(t.name, corpoDetalhe(id));
+  if (!S.detalhes.has(id)) carregarDetalhe(id, t.name);
 }
 
 function recado(id, texto, tipo) {
@@ -503,7 +642,13 @@ function enviarComentario(id, botao) {
   recado(id, "Enviando…");
   api("/tasks/" + encodeURIComponent(id) + "/comment", { method: "POST", body: JSON.stringify({ texto: texto }) })
     .then(function () {
-      campo.value = "";
+      var d = S.detalhes.get(id);
+      if (d) {
+        d.comentarios = (d.comentarios || []).concat([{
+          id: "", userNome: (S.usuario && S.usuario.nome) || "você", em: Date.now(), texto: texto,
+        }]);
+        $("#sheetCorpo").innerHTML = corpoDetalhe(id);
+      }
       recado(id, "Comentário postado no ClickUp.", "bom");
       toast("Comentário postado");
     })
@@ -520,13 +665,16 @@ function enviarStatus(id, botao) {
   api("/tasks/" + encodeURIComponent(id) + "/status", { method: "PUT", body: JSON.stringify({ status: status }) })
     .then(function (r) {
       S.tasks.forEach(function (x) { if (x.id === id) x.status = r.status; });
-      S.detalhes.delete(id);
       toast("Status agora é " + r.status);
       return carregar();
     })
     .then(function () {
-      // a listagem voltou com o status novo; repinta o sheet pro selo bater
-      if ($("#sheet").classList.contains("aberto")) $("#sheetCorpo").innerHTML = corpoDetalhe(id);
+      // carregar() limpa os detalhes; busca de novo pro selo e os botoes de copiar voltarem
+      var t = null;
+      S.tasks.forEach(function (x) { if (x.id === id) t = x; });
+      if (t) return carregarDetalhe(id, t.name);
+    })
+    .then(function () {
       recado(id, "Status atualizado.", "bom");
     })
     .catch(function (e) { recado(id, e.message + (e.dica ? " " + e.dica : ""), "ruim"); })
@@ -745,6 +893,8 @@ function carregar() {
   });
   if (S.filtroPrazo) qs.set("due", S.filtroPrazo);
   if (S.periodo) qs.set("atividade", String(S.periodo));
+  var quemPedido = quemEfetivo();
+  if (quemPedido !== "eu") qs.set("quem", quemPedido);
 
   return api("/tasks?" + qs.toString()).then(function (d) {
     S.tasks = d.tasks;
@@ -753,6 +903,8 @@ function carregar() {
     S.usuario = d.usuario;
     S.somenteLeitura = d.somenteLeitura;
     S.temGroq = Boolean(d.groq);
+    S.truncado = Boolean(d.truncado);
+    S.quemCarregado = d.quem || quemPedido;
     S.carregadoEm = d.carregadoEm;
     S.doCache = d.cache;
     S.detalhes.clear();
@@ -845,6 +997,37 @@ document.addEventListener("click", function (ev) {
   if ((alvo = ev.target.closest("[data-abrir]"))) return abrirTarefa(alvo.dataset.abrir);
   if ((alvo = ev.target.closest("[data-comentar]"))) return enviarComentario(alvo.dataset.comentar, alvo);
   if ((alvo = ev.target.closest("[data-status]"))) return enviarStatus(alvo.dataset.status, alvo);
+  if ((alvo = ev.target.closest("[data-copiar-tudo], [data-copiar-json]"))) {
+    var idc = alvo.dataset.copiarTudo || alvo.dataset.copiarJson;
+    var tc = null;
+    S.tasks.forEach(function (x) { if (x.id === idc) tc = x; });
+    var dc = S.detalhes.get(idc);
+    if (!tc || !dc) return toast("Ainda carregando a tarefa");
+    if (alvo.dataset.copiarJson) return copiar(tarefaEmJson(tc, dc), "JSON copiado");
+    return copiar(tarefaEmTexto(tc, dc), "Tarefa copiada com comentários e ids");
+  }
+  if ((alvo = ev.target.closest("[data-pessoa]"))) {
+    S.quem = alvo.dataset.pessoa;
+    return carregar();
+  }
+  if ((alvo = ev.target.closest("[data-resp]"))) {
+    S.respProjeto = alvo.dataset.resp;
+    S.projeto = "";
+    return render();
+  }
+  if ((alvo = ev.target.closest("[data-projeto]"))) {
+    S.projeto = alvo.dataset.projeto;
+    return render();
+  }
+  if ((alvo = ev.target.closest("[data-quem-aba]"))) {
+    var aba = alvo.dataset.quemAba;
+    if ((aba === "eu") === (S.quem === "eu")) return;
+    S.quem = aba === "eu" ? "eu" : "todos";
+    $("#abasQuem").querySelectorAll("button").forEach(function (x) { x.classList.toggle("ativo", x === alvo); });
+    moverIndicadores();
+    if (aba === "equipe") garantirMembros();
+    return carregar();
+  }
   if ((alvo = ev.target.closest("[data-copiar]"))) {
     copiar("[CU-" + alvo.dataset.copiar + "]", "Copiado");
     return;
@@ -873,13 +1056,16 @@ $("#btnLimpar").addEventListener("click", function () {
   render();
 });
 
-/* Segmentado do agrupamento: mesma mecanica do app principal. */
-function moverIndicador() {
-  var ativo = $("#abasGrupo").querySelector("button.ativo");
-  var ind = $("#indicadorGrupo");
+/* Segmentados: mesma mecanica do app principal, um indicador por nav. */
+function moverIndicadorDe(nav, ind) {
+  var ativo = nav.querySelector("button.ativo");
   if (!ativo) return;
   ind.style.width = ativo.offsetWidth + "px";
   ind.style.transform = "translateX(" + (ativo.offsetLeft - 2) + "px)";
+}
+function moverIndicadores() {
+  moverIndicadorDe($("#abasGrupo"), $("#indicadorGrupo"));
+  moverIndicadorDe($("#abasQuem"), $("#indicadorQuem"));
 }
 $("#abasGrupo").querySelectorAll("button").forEach(function (b) {
   b.addEventListener("click", function () {
@@ -887,12 +1073,14 @@ $("#abasGrupo").querySelectorAll("button").forEach(function (b) {
     $("#abasGrupo").querySelectorAll("button").forEach(function (x) {
       x.classList.toggle("ativo", x === b);
     });
-    moverIndicador();
-    render();
+    moverIndicadores();
+    if (S.agrupar === "projeto") garantirMembros();
+    // Projeto precisa das tarefas de todo mundo; so refaz a busca se o escopo mudou
+    if (quemEfetivo() !== S.quemCarregado) carregar(); else render();
   });
 });
-window.addEventListener("resize", moverIndicador);
-requestAnimationFrame(moverIndicador);
+window.addEventListener("resize", moverIndicadores);
+requestAnimationFrame(moverIndicadores);
 
 var _rolou = false;
 addEventListener("scroll", function () {

@@ -22,6 +22,15 @@
 /* Chips de liga/desliga (concluidas, subtarefas): mesma pastilha, com check. */
 .chip .marca { width: 15px; height: 15px; flex: none; opacity: .9; }
 
+/* Minhas | Equipe fica logo acima do agrupamento, com respiro entre os dois. */
+.tr-seg-quem { margin-bottom: 10px; }
+.tr-seg-quem[hidden] { display: none; }
+.tr-comentarios { display: grid; gap: 10px; }
+.tr-coment { background: var(--superficie-2); border-radius: 12px; padding: 10px 12px; }
+.tr-coment-cab { font-size: 12px; color: var(--texto-3); margin: 0 0 4px; }
+.tr-coment-cab strong { color: var(--texto-2); }
+.tr-acoes .btn[disabled] { opacity: .5; }
+
 /* ===================== Cartao de tarefa ===================== */
 /* Reusa .nota do app: mesmo raio, mesma sombra, mesma faixa lateral colorida.
    A faixa aqui carrega a cor do prazo em vez da cor da area. */

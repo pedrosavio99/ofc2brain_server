@@ -10,7 +10,7 @@
  */
 import {
   cfg, ErroHttp, exigirToken,
-  buscarUsuario, buscarWorkspaces, buscarTasks, buscarTask, statusesDaLista,
+  buscarUsuario, buscarWorkspaces, buscarMembros, buscarTasks, coletarTasks, buscarTask, buscarTaskCompleta, statusesDaLista,
   comentar, mudarStatus, contarPrazos, ordenarPorPrazo, PRAZOS,
   dentroDaAtividade, contarAtividade, ATIVIDADES,
   coletarMeusComentarios, MAX_TASKS_DAILY,
@@ -122,16 +122,26 @@ async function listar(url) {
   const espaco = url.searchParams.get("space") || "";
   const busca = (url.searchParams.get("q") || "").toLowerCase().trim();
   const ordem = url.searchParams.get("ordem") || "prazo";
+  const projeto = url.searchParams.get("projeto") || "";
   const atividade = Number(url.searchParams.get("atividade") || 0);
   if (atividade && !ATIVIDADES.includes(atividade)) {
     throw new ErroHttp(400, "Filtro atividade invalido: " + atividade, "Use " + ATIVIDADES.join(" ou ") + ", em dias.");
   }
 
-  const base = await comCache("tasks:" + fechadas + ":" + subtarefas, async () => ({
-    usuario: await buscarUsuario(),
-    tasks: await buscarTasks({ fechadas, subtarefas }),
-    carregadoEm: Date.now(),
-  }));
+  const quem = (url.searchParams.get("quem") || "eu").trim();
+  if (!/^(eu|todos|\d{1,20})$/.test(quem)) {
+    throw new ErroHttp(400, "Filtro quem invalido: " + quem, "Use eu, todos ou o id de uma pessoa.");
+  }
+
+  const base = await comCache("tasks:" + fechadas + ":" + subtarefas + ":" + quem, async () => {
+    const coleta = await coletarTasks({ fechadas, subtarefas, quem });
+    return {
+      usuario: await buscarUsuario(),
+      tasks: coleta.tasks,
+      truncado: coleta.truncado,
+      carregadoEm: Date.now(),
+    };
+  });
 
   let tasks = base.tasks;
   if (due) {
@@ -140,6 +150,7 @@ async function listar(url) {
   }
   if (atividade) tasks = tasks.filter((t) => dentroDaAtividade(t, atividade));
   if (espaco) tasks = tasks.filter((t) => t.space === espaco);
+  if (projeto) tasks = tasks.filter((t) => (t.folder || t.list) === projeto);
   if (busca) {
     tasks = tasks.filter((t) =>
       [t.name, t.list, t.folder, t.space, t.status, t.id, t.customId, t.tags.join(" ")]
@@ -156,6 +167,8 @@ async function listar(url) {
     prazos: contarPrazos(base.tasks),
     atividade: contarAtividade(base.tasks),
     espacos: [...new Set(base.tasks.map((t) => t.space).filter(Boolean))].sort(),
+    quem,
+    truncado: Boolean(base.truncado),
     somenteLeitura: cfg.somenteLeitura,
     groq: temGroq(),
     carregadoEm: base.carregadoEm,
@@ -190,6 +203,11 @@ export async function rotear(req, url) {
     return { usuario: await buscarUsuario(), workspaces: await buscarWorkspaces() };
   }
 
+  if (metodo === "GET" && rota === "/api/membros") {
+    exigirToken();
+    return { membros: await buscarMembros() };
+  }
+
   if (metodo === "GET" && rota === "/api/tasks") {
     exigirToken();
     return await listar(url);
@@ -203,7 +221,7 @@ export async function rotear(req, url) {
     if (!ids.length) throw new ErroHttp(400, "Escolha pelo menos uma tarefa", "");
     if (ids.length > 25) throw new ErroHttp(400, "Maximo de 25 tarefas por plano", "Marque menos itens.");
 
-    const lista = await comCache("tasks:false:true", async () => ({
+    const lista = await comCache("tasks:false:true:eu", async () => ({
       usuario: await buscarUsuario(),
       tasks: await buscarTasks({ fechadas: false, subtarefas: true }),
       carregadoEm: Date.now(),
@@ -246,7 +264,7 @@ export async function rotear(req, url) {
 
     return await comCacheTtl("daily:" + horas, DAILY_TTL_MS, async () => {
       // mesma chave de cache da listagem, pra reaproveitar o que a tela ja puxou
-      const lista = await comCache("tasks:false:true", async () => ({
+      const lista = await comCache("tasks:false:true:eu", async () => ({
         usuario: await buscarUsuario(),
         tasks: await buscarTasks({ fechadas: false, subtarefas: true }),
         carregadoEm: Date.now(),
@@ -327,7 +345,7 @@ export async function rotear(req, url) {
   const detalhe = rota.match(/^\/api\/tasks\/([^/]+)$/);
   if (detalhe && metodo === "GET") {
     exigirToken();
-    return await buscarTask(decodeURIComponent(detalhe[1]));
+    return await buscarTaskCompleta(decodeURIComponent(detalhe[1]));
   }
 
   throw new ErroHttp(404, metodo + " /trabalho" + rota + " nao existe",

@@ -45,7 +45,8 @@ Todas sob o prefixo de montagem, que é `/trabalho`.
 | GET | `/trabalho/api/health` | Diagnóstico: token, Groq, modo de escrita |
 | GET | `/trabalho/api/me` | Usuário do token e workspaces |
 | GET | `/trabalho/api/tasks` | Lista de tarefas, com os filtros |
-| GET | `/trabalho/api/tasks/:id` | Detalhe com descrição em markdown e subtarefas |
+| GET | `/trabalho/api/membros` | Pessoas dos workspaces (aba Equipe) |
+| GET | `/trabalho/api/tasks/:id` | Tarefa completa: descrição em markdown, subtarefas e comentários, com ids |
 | GET | `/trabalho/api/tasks/:id/statuses` | Status válidos da lista da tarefa |
 | POST | `/trabalho/api/tasks/:id/comment` | Comenta na tarefa |
 | PUT | `/trabalho/api/tasks/:id/status` | Muda o status |
@@ -59,6 +60,8 @@ Parâmetros de `/trabalho/api/tasks`:
     atividade=      7 ou 30, em dias desde a última mexida
     q=              busca livre
     space=          filtra por espaço
+    projeto=        filtra por projeto (pasta; sem pasta, a lista)
+    quem=           eu (padrão), todos ou o id de uma pessoa
     ordem=          prazo (padrão) ou atualizada
 
 Escrita exige o cabeçalho `x-clickup-local: 1` e origem igual à da página. A
