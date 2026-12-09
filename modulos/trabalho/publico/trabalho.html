@@ -56,6 +56,13 @@
   <h1 class="titulao">Trabalho</h1>
   <p class="subtitulao" id="resumoTopo">Carregando…</p>
 
+  <nav class="segmentado tr-vistas" id="abasVista" aria-label="Vista">
+    <div class="indicador" id="indicadorVista"></div>
+    <button class="ativo" data-vista="minhas">Minhas</button>
+    <button data-vista="equipe">Equipe</button>
+    <button data-vista="projetos">Projetos</button>
+  </nav>
+
   <div class="busca" id="caixaBusca">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
       <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>
@@ -66,21 +73,6 @@
     </button>
   </div>
 
-  <nav class="segmentado tr-seg-quem" id="abasQuem" aria-label="De quem são as tarefas">
-    <div class="indicador" id="indicadorQuem"></div>
-    <button class="ativo" data-quem-aba="eu">Minhas</button>
-    <button data-quem-aba="equipe">Equipe</button>
-  </nav>
-
-  <nav class="segmentado" id="abasGrupo">
-    <div class="indicador" id="indicadorGrupo"></div>
-    <button class="ativo" data-grupo="status">Status</button>
-    <button data-grupo="prazo">Prazo</button>
-    <button data-grupo="projeto">Projeto</button>
-    <button data-grupo="space">Espaço</button>
-    <button data-grupo="list">Lista</button>
-  </nav>
-
   <div id="filtros"></div>
   <div id="conteudo"></div>
 </main>
@@ -89,10 +81,26 @@
 <div class="tr-barra-plano" id="barraPlano" hidden>
   <span class="tr-contagem" id="contagemSel">0 selecionadas</span>
   <button class="btn" id="btnPlano">Ordem de execução</button>
+  <button class="btn btn-suave" id="btnCopiarSel">Copiar</button>
   <button class="btn btn-suave" id="btnLimparSel">Limpar</button>
 </div>
 
 <div class="cortina" id="cortina"></div>
+
+<!-- Gaveta lateral: escolher o projeto -->
+<aside class="tr-gaveta" id="gaveta" aria-hidden="true" aria-label="Projetos">
+  <div class="tr-gaveta-cab">
+    <h3>Projetos</h3>
+    <button class="icone-btn" id="btnFechaGaveta" aria-label="Fechar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="busca tr-gaveta-busca">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input id="buscaProj" type="search" placeholder="Buscar projeto" autocomplete="off" />
+  </div>
+  <div class="tr-gaveta-corpo" id="gavetaCorpo"></div>
+</aside>
 
 <div class="sheet" id="sheet" role="dialog" aria-modal="true">
   <div class="puxador"></div>

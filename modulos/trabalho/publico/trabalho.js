@@ -1,75 +1,55 @@
 /* Modulo TRABALHO - tela.
-   Mesma gramatica visual e mesmos padroes do app.js do Segundo Cerebro:
-   um estado, um render, delegacao de evento no documento, sheet pros
-   detalhes e toast pros avisos. Nada aqui toca o app principal. */
+   Tres vistas, uma pergunta cada:
+     Minhas   - o que eu preciso fazer?
+     Equipe   - como esta o andamento de todo mundo?
+     Projetos - o que ha neste projeto, e o que e meu?
+   Um estado, um render, delegacao de evento no documento, sheet pros detalhes e
+   gaveta lateral pra escolher projeto. Os filtros rodam no CLIENTE: trocar de
+   status, periodo ou responsavel e instantaneo, sem ir ao ClickUp. */
 
 var BASE = "/trabalho/api";
 
 /* ============================================================
    Estado
    ============================================================ */
+var CHAVE_LAYOUT = "2brain-trabalho-layout";
+var CHAVE_PROJETO = "2brain-trabalho-projeto";
+
+function lerJson(chave, padrao) {
+  try { return JSON.parse(localStorage.getItem(chave) || "") || padrao; } catch (e) { return padrao; }
+}
+function guardarJson(chave, valor) {
+  try { localStorage.setItem(chave, JSON.stringify(valor)); } catch (e) {}
+}
+
 var S = {
-  tasks: [], prazos: {}, atividade: {}, usuario: null,
-  /* Vista inicial: por status, so o que mexeu nos ultimos 7 dias. E o que mais se usa. */
-  filtroPrazo: "", periodo: 7, fechadas: false, subtarefas: true,
-  agrupar: "status", busca: "",
-  quem: "eu", membros: [], projeto: "", truncado: false,
-  respProjeto: "todos", quemCarregado: "eu",
+  vista: "minhas",                 // minhas | equipe | projetos
+  tasks: [],                       // tarefas da vista atual, ainda sem filtro
+  minhasTasks: [],                 // sempre as minhas: alimenta a gaveta e o achar()
+  usuario: null,
+  /* Vista inicial: por status, so o que mexeu nos ultimos 7 dias. */
+  periodo: 7, filtroPrazo: "", fechadas: false, subtarefas: true,
+  agrupar: "status",
+  layout: lerJson(CHAVE_LAYOUT, "") || (window.matchMedia && matchMedia("(min-width: 900px)").matches ? "quadro" : "lista"),
+  busca: "", statusSel: new Set(),
+  resp: "todos",                   // projetos: todos | eu | id
+  projeto: "", projetoNome: "", projetoEspaco: "",
+  pessoa: "", diasEquipe: 7,       // equipe: pessoa aberta e janela
+  catalogo: null, catalogoErro: "", buscaProj: "",
+  truncado: false, reqId: 0,
   selecionadas: new Set(), visiveis: [],
   detalhes: new Map(), somenteLeitura: false, temGroq: false,
   carregando: true, carregadoEm: 0, doCache: false, erro: null,
   dailyHoras: 48, dailyUltima: null,
-  statusOcultos: new Set(),
   planoUltimo: null, planoJanela: 48, planoNaDaily: false,
 };
 
-/* ============================================================
-   Status ocultos (so na aba Status)
-   ============================================================ */
-var CHAVE_STATUS = "2brain-trabalho-status-ocultos";
-
-function lerStatusOcultos() {
-  try { return new Set(JSON.parse(localStorage.getItem(CHAVE_STATUS) || "[]")); }
-  catch (e) { return new Set(); }
-}
-function salvarStatusOcultos() {
-  try { localStorage.setItem(CHAVE_STATUS, JSON.stringify(Array.from(S.statusOcultos))); }
-  catch (e) {}
-}
-S.statusOcultos = lerStatusOcultos();
-
-/* Os status vem das tarefas que ja estao na mao, nao de rota nova: o filtro e de
-   cliente e responde na hora, sem gastar requisicao no ClickUp.
-   A contagem e sobre S.tasks inteiro, ignorando o proprio ocultamento, senao o
-   chip apagado mostraria zero e voce nao saberia quanto esta escondendo. */
-function statusDisponiveis() {
-  var mapa = new Map();
-  S.tasks.forEach(function (t) {
-    var k = t.status || "sem status";
-    if (!mapa.has(k)) mapa.set(k, { nome: k, cor: corHex(t.statusColor), n: 0 });
-    mapa.get(k).n++;
-  });
-  return Array.from(mapa.values()).sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); });
-}
+(function () {
+  var p = lerJson(CHAVE_PROJETO, null);
+  if (p && p.id) { S.projeto = p.id; S.projetoNome = p.nome || ""; S.projetoEspaco = p.espaco || ""; }
+})();
 
 var $ = function (s) { return document.querySelector(s); };
-
-/* Na aba Projeto o servidor traz as tarefas de todo mundo e quem filtra o responsavel
-   e o cliente (S.respProjeto), instantaneo. Nas outras abas vale Minhas/Equipe. */
-function quemEfetivo() { return S.agrupar === "projeto" ? "todos" : S.quem; }
-
-function idEu() { return S.usuario && S.usuario.id != null ? String(S.usuario.id) : ""; }
-
-function porResponsavel(lista) {
-  if (S.agrupar !== "projeto" || S.respProjeto === "todos") return lista;
-  var alvo = S.respProjeto === "eu" ? idEu() : S.respProjeto;
-  return lista.filter(function (t) { return (t.assigneesIds || []).indexOf(alvo) !== -1; });
-}
-
-function garantirMembros() {
-  if (S.membros.length) return;
-  api("/membros").then(function (r) { S.membros = r.membros || []; render(); }).catch(function () {});
-}
 
 var esc = function (s) {
   return String(s == null ? "" : s)
@@ -80,28 +60,122 @@ var esc = function (s) {
 /* ============================================================
    Vocabulario
    ============================================================ */
-var PRAZOS = [
-  { chave: "", rotulo: "Todas" },
-  { chave: "vencida", rotulo: "Vencidas", perigo: true },
-  { chave: "hoje", rotulo: "Hoje" },
-  { chave: "semana", rotulo: "7 dias" },
-  { chave: "depois", rotulo: "Adiante" },
-  { chave: "sem-prazo", rotulo: "Sem prazo" },
-];
+var PESO_PRAZO = { vencida: 0, hoje: 1, semana: 2, depois: 3, "sem-prazo": 4 };
 var NOME_PRAZO = {
   vencida: "Vencidas", hoje: "Vencem hoje", semana: "Próximos 7 dias",
   depois: "Mais adiante", "sem-prazo": "Sem prazo",
 };
+var TILES_PRAZO = [
+  { chave: "vencida", rotulo: "Vencidas", tom: "perigo" },
+  { chave: "hoje", rotulo: "Hoje", tom: "alerta" },
+  { chave: "semana", rotulo: "Próx. 7d", tom: "" },
+  { chave: "sem-prazo", rotulo: "S/ prazo", tom: "" },
+];
 /* Cores do prazo saem dos tokens do app, entao acompanham o tema. */
 var COR_PRAZO = {
   vencida: "var(--perigo)", hoje: "var(--alerta)", semana: "var(--acento)",
   depois: "var(--texto-3)", "sem-prazo": "var(--separador)",
 };
 var PERIODOS = [
-  { chave: 0, rotulo: "Qualquer data", conta: "todas" },
-  { chave: 7, rotulo: "Últimos 7 dias", conta: "d7" },
-  { chave: 30, rotulo: "Últimos 30 dias", conta: "d30" },
+  { chave: 7, rotulo: "7 dias" },
+  { chave: 30, rotulo: "30 dias" },
+  { chave: 0, rotulo: "Tudo" },
 ];
+var AGRUPAMENTOS = [
+  { chave: "status", rotulo: "Status" },
+  { chave: "prazo", rotulo: "Prazo" },
+  { chave: "projeto", rotulo: "Projeto" },
+  { chave: "space", rotulo: "Espaço" },
+  { chave: "list", rotulo: "Lista" },
+];
+
+/* ============================================================
+   Dados derivados
+   ============================================================ */
+function fechada(t) { return t.statusType === "closed" || t.statusType === "done"; }
+
+function achar(id) {
+  var achada = null;
+  [S.tasks, S.minhasTasks].forEach(function (lista) {
+    if (!achada) lista.forEach(function (x) { if (x.id === id) achada = x; });
+  });
+  return achada;
+}
+
+function idEu() { return S.usuario && S.usuario.id != null ? String(S.usuario.id) : ""; }
+
+/* Projeto = pasta, ou a lista quando ela nao esta em pasta. */
+function projetoDe(t) {
+  return {
+    id: t.folderId ? "f:" + t.folderId : (t.listId ? "l:" + t.listId : ""),
+    nome: t.folder || t.list || "Sem projeto",
+    espaco: t.space || "",
+  };
+}
+
+/* Fechada conta pela data em que fechou; aberta, pela ultima mexida. */
+function noPeriodo(t, dias) {
+  if (!dias) return true;
+  var ref = fechada(t) && t.fechadaEm ? t.fechadaEm : (t.updated || t.created || 0);
+  return ref >= Date.now() - dias * 86400000;
+}
+
+function respAtual() {
+  if (S.vista === "projetos") return S.resp;
+  if (S.vista === "equipe") return S.pessoa || "todos";
+  return "todos";
+}
+function temResp(t, r) {
+  if (r === "todos") return true;
+  var ids = t.assigneesIds || [];
+  if (r === "sem") return !ids.length;
+  return ids.indexOf(r === "eu" ? idEu() : r) !== -1;
+}
+
+function ordemPrazo(a, b) {
+  var d = PESO_PRAZO[a.prazo] - PESO_PRAZO[b.prazo];
+  if (d !== 0) return d;
+  if (a.dueDate && b.dueDate) return a.dueDate - b.dueDate;
+  return (b.updated || 0) - (a.updated || 0);
+}
+
+/* O filtro inteiro num lugar so. `ignorar` tira UMA dimensao da conta: e assim que cada
+   chip mostra quantas tarefas voce teria se o escolhesse, sem zerar o proprio grupo. */
+function passa(t, ignorar) {
+  if (!S.fechadas && fechada(t)) return false;
+  if (!S.subtarefas && t.subtarefa) return false;
+  if (ignorar !== "prazo" && S.filtroPrazo && t.prazo !== S.filtroPrazo) return false;
+  if (ignorar !== "periodo" && S.vista !== "equipe" && !noPeriodo(t, S.periodo)) return false;
+  if (ignorar !== "resp" && !temResp(t, respAtual())) return false;
+  if (ignorar !== "status" && S.statusSel.size && !S.statusSel.has(t.status || "sem status")) return false;
+  var termo = S.busca.toLowerCase().trim();
+  if (termo) {
+    var palheiro = [t.name, t.list, t.folder, t.space, t.status, t.id, t.customId, t.tags.join(" "), t.assignees.join(" ")]
+      .join(" ").toLowerCase();
+    if (palheiro.indexOf(termo) === -1) return false;
+  }
+  return true;
+}
+
+function filtradas(ignorar) {
+  return S.tasks.filter(function (t) { return passa(t, ignorar); }).sort(ordemPrazo);
+}
+
+function statusDisponiveis() {
+  var mapa = new Map();
+  filtradas("status").forEach(function (t) {
+    var k = t.status || "sem status";
+    if (!mapa.has(k)) mapa.set(k, { nome: k, cor: corHex(t.statusColor), n: 0, rank: rankStatus(t) });
+    mapa.get(k).n++;
+  });
+  return Array.from(mapa.values()).sort(function (a, b) {
+    return a.rank - b.rank || a.nome.localeCompare(b.nome, "pt-BR");
+  });
+}
+/* Ordem natural do fluxo: aberto, em andamento, concluido, fechado. */
+function rankStatus(t) {
+  return t.statusType === "open" ? 0 : t.statusType === "done" ? 2 : t.statusType === "closed" ? 3 : 1;
+}
 
 /* ============================================================
    Rede
@@ -205,9 +279,9 @@ function fecharSheet() {
   $("#cortina").classList.remove("aberta");
 }
 $("#btnFechaSheet").addEventListener("click", fecharSheet);
-$("#cortina").addEventListener("click", fecharSheet);
+$("#cortina").addEventListener("click", function () { fecharSheet(); fecharGaveta(); });
 document.addEventListener("keydown", function (ev) {
-  if (ev.key === "Escape") fecharSheet();
+  if (ev.key === "Escape") { fecharSheet(); fecharGaveta(); }
   if (ev.key === "/" && ["INPUT", "TEXTAREA"].indexOf(document.activeElement.tagName) === -1) {
     ev.preventDefault();
     $("#campoBusca").focus();
@@ -215,127 +289,136 @@ document.addEventListener("keydown", function (ev) {
 });
 
 /* ============================================================
-   Filtros
+   Filtros e controles
    ============================================================ */
 function chip(rotulo, ativo, atributo, valor, extra, n) {
   return '<button class="chip' + (ativo ? " ativo" : "") + (extra ? " " + extra : "") +
     '" ' + atributo + '="' + esc(valor) + '">' + esc(rotulo) +
     (n == null ? "" : '<span class="n">' + n + "</span>") + "</button>";
 }
+/* Uma linha de filtro: rotulo pequeno e chips na mesma faixa, pra nao empilhar altura. */
+function linha(rotulo, html) {
+  return '<div class="faixa-chips tr-linha"><div class="chips"><span class="tr-rot-inline">' + rotulo + "</span>" + html + "</div></div>";
+}
 
 var CHECK = '<svg class="marca" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
 
-function renderFiltros() {
-  if (S.erro) { $("#filtros").innerHTML = ""; return; }
+function tilesPrazo() {
+  var cont = {};
+  filtradas("prazo").forEach(function (t) { if (!fechada(t)) cont[t.prazo] = (cont[t.prazo] || 0) + 1; });
+  return '<div class="tr-tiles">' + TILES_PRAZO.map(function (p) {
+    return '<button class="tr-tile ' + p.tom + (S.filtroPrazo === p.chave ? " ativo" : "") +
+      '" data-prazo="' + p.chave + '" aria-pressed="' + (S.filtroPrazo === p.chave) + '">' +
+      "<b>" + (cont[p.chave] || 0) + "</b><span>" + p.rotulo + "</span></button>";
+  }).join("") + "</div>";
+}
 
-  var total = 0;
-  for (var k in S.prazos) total += S.prazos[k];
+function chipsPeriodo() {
+  var base = filtradas("periodo");
+  return linha("Mexidas em", PERIODOS.map(function (p) {
+    var n = base.filter(function (t) { return noPeriodo(t, p.chave); }).length;
+    return chip(p.rotulo, S.periodo === p.chave, "data-periodo", String(p.chave), "", n);
+  }).join(""));
+}
 
-  var linhaPrazo = PRAZOS.map(function (p) {
-    var n = p.chave ? (S.prazos[p.chave] || 0) : total;
-    return chip(p.rotulo, S.filtroPrazo === p.chave, "data-prazo", p.chave, p.perigo ? "perigo" : "", n);
-  }).join("");
-
-  var linhaPeriodo = PERIODOS.map(function (p) {
-    return chip(p.rotulo, S.periodo === p.chave, "data-periodo", String(p.chave), "", S.atividade[p.conta] == null ? 0 : S.atividade[p.conta]);
-  }).join("");
-
-  var linhaOpcoes =
-    '<button class="chip' + (S.fechadas ? " ativo" : "") + '" data-liga="fechadas">' +
-      (S.fechadas ? CHECK : "") + "Concluídas</button>" +
-    '<button class="chip' + (S.subtarefas ? " ativo" : "") + '" data-liga="subtarefas">' +
-      (S.subtarefas ? CHECK : "") + "Subtarefas</button>" +
-    '<button class="chip" data-marcar-visiveis="1">Marcar visíveis</button>';
-
-  /* So na aba Status: filtro que continua agindo numa aba onde voce nao ve os
-     controles e armadilha. */
-  var blocoStatus = "";
-  if (S.agrupar === "status") {
-    var listaSt = statusDisponiveis();
-    var ocultas = listaSt.reduce(function (a, s) {
-      return a + (S.statusOcultos.has(s.nome) ? s.n : 0);
-    }, 0);
-    var chipsSt = listaSt.map(function (s) {
-      var off = S.statusOcultos.has(s.nome);
-      return '<button class="chip tr-chip-status' + (off ? " apagado" : "") +
-        '" data-status-alvo="' + esc(s.nome) + '" aria-pressed="' + (!off) + '">' +
-        '<span class="ponto" style="background:' + s.cor + '"></span>' +
+function chipsStatus() {
+  var lista = statusDisponiveis();
+  var vistos = {};
+  lista.forEach(function (s) { vistos[s.nome] = true; });
+  // status escolhido que ficou com zero precisa continuar visivel, senao nao tem como desmarcar
+  S.statusSel.forEach(function (nome) { if (!vistos[nome]) lista.push({ nome: nome, cor: "#8B90A0", n: 0 }); });
+  var total = filtradas("status").length;
+  return linha("Status",
+    chip("Todos", !S.statusSel.size, "data-status-todos", "1", "", total) +
+    lista.map(function (s) {
+      var on = S.statusSel.has(s.nome);
+      return '<button class="chip tr-chip-status' + (on ? " ativo" : "") + '" data-status-alvo="' + esc(s.nome) +
+        '" aria-pressed="' + on + '"><span class="ponto" style="background:' + s.cor + '"></span>' +
         esc(s.nome) + '<span class="n">' + s.n + "</span></button>";
-    }).join("");
-    blocoStatus =
-      '<p class="tr-rot-filtro">Status na vista' +
-        (ocultas ? '<span class="tr-ocultas">' + ocultas + " oculta(s)</span>" : "") + "</p>" +
-      '<div class="faixa-chips"><div class="chips">' + chipsSt +
-        (S.statusOcultos.size ? '<button class="chip" data-status-todos="1">Mostrar todos</button>' : "") +
-      "</div></div>";
-  }
+    }).join(""));
+}
 
-  /* So na aba Equipe: de quem sao as tarefas. Em Minhas isso nao existe. */
-  var blocoPessoa = "";
-  if (S.agrupar !== "projeto" && S.quem !== "eu") {
-    var chipsPessoa = chip("Todos", S.quem === "todos", "data-pessoa", "todos", "", null) +
-      S.membros.map(function (m) { return chip(m.nome, S.quem === m.id, "data-pessoa", m.id, "", null); }).join("");
-    blocoPessoa = '<p class="tr-rot-filtro">Pessoa</p>' +
-      '<div class="faixa-chips"><div class="chips">' + chipsPessoa + "</div></div>" +
-      (S.truncado ? '<p class="tr-recado">Muitas tarefas: mostrei as mais recentes. Escolha uma pessoa ou use o filtro de 7 dias para ver tudo.</p>' : "");
-  }
+function blocoCtrl(n) {
+  var opcoes = AGRUPAMENTOS.map(function (a) {
+    return '<option value="' + a.chave + '"' + (S.agrupar === a.chave ? " selected" : "") + ">" + a.rotulo + "</option>";
+  }).join("");
+  return '<div class="tr-ctrl">' +
+    '<label class="tr-agrupar"><span>Agrupar</span><select class="campo" id="selAgrupar">' + opcoes + "</select></label>" +
+    '<div class="tr-alt" role="group" aria-label="Aparência">' +
+      '<button class="' + (S.layout === "quadro" ? "ativo" : "") + '" data-layout="quadro">Quadro</button>' +
+      '<button class="' + (S.layout === "lista" ? "ativo" : "") + '" data-layout="lista">Lista</button></div>' +
+    '<button class="chip' + (S.fechadas ? " ativo" : "") + '" data-liga="fechadas">' + (S.fechadas ? CHECK : "") + "Concluídas</button>" +
+    '<button class="chip' + (S.subtarefas ? " ativo" : "") + '" data-liga="subtarefas">' + (S.subtarefas ? CHECK : "") + "Subtarefas</button>" +
+    '<span class="tr-espaco"></span>' +
+    '<button class="chip" data-marcar-visiveis="1">Marcar todas</button>' +
+    '<button class="btn tr-copiar-lista" data-copiar-lista="1"' + (n ? "" : " disabled") + ">Copiar " + n + " tarefa" + (n === 1 ? "" : "s") + "</button>" +
+  "</div>";
+}
 
-  /* So na aba Projeto: escolher um projeto mostra as tarefas dele e nada mais. */
-  var blocoProjeto = "";
-  if (S.agrupar === "projeto") {
-    var doResp = porResponsavel(S.tasks);
-    var mapaProj = new Map();
-    doResp.forEach(function (t) {
-      var k = t.folder || t.list || "Sem projeto";
-      mapaProj.set(k, (mapaProj.get(k) || 0) + 1);
+/* Quem aparece como filtro de responsavel, e quantas tarefas cada um tem na vista. */
+function chipsResponsavel() {
+  var base = filtradas("resp");
+  var pessoas = new Map();
+  var semDono = 0, minhas = 0;
+  base.forEach(function (t) {
+    var ids = t.assigneesIds || [];
+    if (!ids.length) semDono++;
+    ids.forEach(function (id, i) {
+      if (id === idEu()) minhas++;
+      else {
+        if (!pessoas.has(id)) pessoas.set(id, { id: id, nome: t.assignees[i] || id, n: 0 });
+        pessoas.get(id).n++;
+      }
     });
-    var chipsResp = chip("Todos", S.respProjeto === "todos", "data-resp", "todos", "", null) +
-      chip("Atribuídas a mim", S.respProjeto === "eu", "data-resp", "eu", "", null) +
-      S.membros.filter(function (m) { return m.id !== idEu(); }).map(function (m) {
-        return chip(m.nome, S.respProjeto === m.id, "data-resp", m.id, "", null);
-      }).join("");
-    var chipsProj = chip("Todos", !S.projeto, "data-projeto", "", "", doResp.length) +
-      Array.from(mapaProj.keys()).sort(function (a, b) { return a.localeCompare(b, "pt-BR"); })
-        .map(function (k) { return chip(k, S.projeto === k, "data-projeto", k, "", mapaProj.get(k)); }).join("");
-    blocoProjeto = '<p class="tr-rot-filtro">Responsável</p>' +
-      '<div class="faixa-chips"><div class="chips">' + chipsResp + "</div></div>" +
-      '<p class="tr-rot-filtro">Projeto</p>' +
-      '<div class="faixa-chips"><div class="chips">' + chipsProj + "</div></div>" +
-      (S.truncado ? '<p class="tr-recado">Muitas tarefas: mostrei as mais recentes. Use o filtro de 7 dias para ver tudo.</p>' : "");
-  }
+  });
+  var outras = Array.from(pessoas.values()).sort(function (a, b) { return b.n - a.n || a.nome.localeCompare(b.nome, "pt-BR"); });
+  return linha("Responsável",
+    chip("Todos", S.resp === "todos", "data-resp", "todos", "", base.length) +
+    chip("Atribuídas a mim", S.resp === "eu", "data-resp", "eu", "", minhas) +
+    outras.map(function (p) { return chip(p.nome, S.resp === p.id, "data-resp", p.id, "", p.n); }).join("") +
+    (semDono ? chip("Sem responsável", S.resp === "sem", "data-resp", "sem", "", semDono) : ""));
+}
 
-  $("#filtros").innerHTML =
-    blocoPessoa +
-    blocoProjeto +
-    blocoStatus +
-    '<p class="tr-rot-filtro">Prazo</p>' +
-    '<div class="faixa-chips"><div class="chips">' + linhaPrazo + "</div></div>" +
-    '<p class="tr-rot-filtro">Última mexida</p>' +
-    '<div class="faixa-chips"><div class="chips">' + linhaPeriodo + "</div></div>" +
-    '<p class="tr-rot-filtro">Mostrar</p>' +
-    '<div class="faixa-chips"><div class="chips">' + linhaOpcoes + "</div></div>";
+var SVG_PASTA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2.5h8a2 2 0 012 2V17a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>';
+
+function botaoProjeto() {
+  return '<button class="tr-proj-botao" data-gaveta="1">' + SVG_PASTA +
+    '<span class="tr-proj-txt"><small>Projeto</small><strong>' +
+      esc(S.projeto ? S.projetoNome : "Escolher um projeto") + "</strong>" +
+      (S.projeto && S.projetoEspaco ? "<em>" + esc(S.projetoEspaco) + "</em>" : "") + "</span>" +
+    '<span class="tr-proj-trocar">' + (S.projeto ? "Trocar" : "Abrir") + "</span></button>";
+}
+
+function renderFiltros() {
+  if (S.erro) return "";
+  if (S.vista === "equipe") return filtrosEquipe();
+  var visiveis = filtradas().length;
+
+  if (S.vista === "projetos") {
+    if (!S.projeto) return botaoProjeto();
+    if (S.carregando) return botaoProjeto();
+    return botaoProjeto() + chipsResponsavel() + tilesPrazo() + chipsPeriodo() + chipsStatus() + blocoCtrl(visiveis);
+  }
+  return tilesPrazo() + chipsPeriodo() + chipsStatus() + blocoCtrl(visiveis);
 }
 
 /* ============================================================
    Lista
    ============================================================ */
-function chaveGrupo(t) {
-  if (S.agrupar === "prazo") return NOME_PRAZO[t.prazo] || t.prazo;
-  if (S.agrupar === "status") return t.status;
-  if (S.agrupar === "projeto") return t.folder || t.list || "Sem projeto";
-  if (S.agrupar === "space") return t.space || "Sem espaço";
-  return t.list || "Sem lista";
-}
-function corGrupo(t) {
-  if (S.agrupar === "prazo") return COR_PRAZO[t.prazo] || "var(--separador)";
-  if (S.agrupar === "status") return corHex(t.statusColor);
-  return "var(--acento)";
+function infoGrupo(t) {
+  if (S.agrupar === "prazo") {
+    return { nome: NOME_PRAZO[t.prazo] || t.prazo, cor: COR_PRAZO[t.prazo] || "var(--separador)", rank: PESO_PRAZO[t.prazo] };
+  }
+  if (S.agrupar === "status") return { nome: t.status || "sem status", cor: corHex(t.statusColor), rank: rankStatus(t) };
+  if (S.agrupar === "projeto") return { nome: projetoDe(t).nome, cor: "var(--acento)", rank: 0 };
+  if (S.agrupar === "space") return { nome: t.space || "Sem espaço", cor: "var(--acento)", rank: 0 };
+  return { nome: t.list || "Sem lista", cor: "var(--acento)", rank: 0 };
 }
 
 function selosDaTarefa(t) {
   var cor = corHex(t.statusColor);
   var selos = ['<span class="selo-tipo" style="color:' + cor + ';background:' + cor + '22">' + esc(t.status) + "</span>"];
-  if (t.dueDate) {
+  if (t.dueDate && !fechada(t)) {
     var classe = t.prazo === "vencida" ? " vencida" : t.prazo === "hoje" ? " hoje" : "";
     var verbo = t.prazo === "vencida" ? "venceu" : "vence";
     selos.push('<span class="selo-prazo' + classe + '">' + verbo + " " + dataCurta(t.dueDate) + "</span>");
@@ -352,13 +435,14 @@ function cartao(t) {
   if (t.subtarefa) caminho += "<span>subtarefa</span>";
 
   var pe = [];
+  if (S.vista !== "minhas" && t.assignees.length) pe.push('<span class="tr-quem">👤 ' + esc(t.assignees.join(", ")) + "</span>");
   t.tags.slice(0, 3).forEach(function (tag) { pe.push('<span class="tag">' + esc(tag) + "</span>"); });
   if (t.updated) pe.push("<span>" + esc(desdeQuando(t.updated)) + "</span>");
-  if (quemEfetivo() !== "eu" && t.assignees.length) pe.unshift("<span>👤 " + esc(t.assignees.join(", ")) + "</span>");
 
   var marcada = S.selecionadas.has(t.id);
-  return '<div class="nota tr-tarefa' + (marcada ? " marcada" : "") + '" style="--cor-area:' + corGrupo(t) + '">' +
-    '<button class="tr-marcar" data-sel="' + esc(t.id) + '" aria-pressed="' + marcada + '" aria-label="Selecionar para a ordem de execução">' + CHECK + "</button>" +
+  var cor = S.agrupar === "prazo" ? (COR_PRAZO[t.prazo] || "var(--separador)") : corHex(t.statusColor);
+  return '<div class="nota tr-tarefa' + (marcada ? " marcada" : "") + (fechada(t) ? " concluida" : "") + '" style="--cor-area:' + cor + '">' +
+    '<button class="tr-marcar" data-sel="' + esc(t.id) + '" aria-pressed="' + marcada + '" aria-label="Selecionar tarefa">' + CHECK + "</button>" +
     '<button class="tr-corpo" data-abrir="' + esc(t.id) + '">' +
       '<p class="tr-titulo">' + esc(t.name) + "</p>" +
       (caminho ? '<p class="tr-caminho">' + caminho + "</p>" : "") +
@@ -373,67 +457,339 @@ function esqueletos() {
   return '<div class="lista">' + um + um + um + um + "</div>";
 }
 
-function filtradas() {
-  var lista = porResponsavel(S.tasks);
-  if (S.agrupar === "status" && S.statusOcultos.size) {
-    lista = lista.filter(function (t) { return !S.statusOcultos.has(t.status || "sem status"); });
-  }
-  if (S.agrupar === "projeto" && S.projeto) {
-    lista = lista.filter(function (t) { return (t.folder || t.list || "Sem projeto") === S.projeto; });
-  }
-  var termo = S.busca.toLowerCase().trim();
-  if (!termo) return lista;
-  return lista.filter(function (t) {
-    return [t.name, t.list, t.folder, t.space, t.status, t.id, t.customId, t.tags.join(" "), t.assignees.join(" ")]
-      .join(" ").toLowerCase().indexOf(termo) !== -1;
+function gruposDe(tasks) {
+  var grupos = new Map();
+  tasks.forEach(function (t) {
+    var g = infoGrupo(t);
+    if (!grupos.has(g.nome)) grupos.set(g.nome, { nome: g.nome, cor: g.cor, rank: g.rank, itens: [] });
+    grupos.get(g.nome).itens.push(t);
+  });
+  return Array.from(grupos.values()).sort(function (a, b) {
+    return a.rank - b.rank || a.nome.localeCompare(b.nome, "pt-BR");
   });
 }
 
-function render() {
-  var escondeQuem = S.agrupar === "projeto";
-  if ($("#abasQuem").hidden && !escondeQuem) requestAnimationFrame(moverIndicadores);
-  $("#abasQuem").hidden = escondeQuem;
-  atualizarResumo();
-  renderFiltros();
-  var alvo = $("#conteudo");
+/* A ordem que voce ve na tela, achatada. E a ordem do "copiar". */
+function ordenarPorGrupo(tasks) {
+  return gruposDe(tasks).reduce(function (acc, g) { return acc.concat(g.itens); }, []);
+}
 
-  if (S.erro) {
-    alvo.innerHTML = '<div class="tr-aviso"><strong>' + esc(S.erro.message) + "</strong>" +
-      "<p>" + esc(S.erro.dica || "Confira o CLICKUP_API_TOKEN e tente atualizar.") + "</p></div>";
-    S.visiveis = [];
-    return pintarBarraSel();
-  }
-  if (S.carregando) { alvo.innerHTML = esqueletos(); return; }
-
-  var tasks = filtradas();
-  S.visiveis = tasks.map(function (t) { return t.id; });
-
-  if (!tasks.length) {
-    alvo.innerHTML = '<div class="vazio"><span class="emoji">🗂️</span>' +
-      "<h3>Nada por aqui</h3><p>Nenhuma tarefa bate com esse filtro.</p></div>";
-    return pintarBarraSel();
-  }
-
-  var grupos = new Map();
-  tasks.forEach(function (t) {
-    var k = chaveGrupo(t);
-    if (!grupos.has(k)) grupos.set(k, { cor: corGrupo(t), itens: [] });
-    grupos.get(k).itens.push(t);
-  });
-
-  var html = "";
-  grupos.forEach(function (g, nome) {
-    html += '<section class="tr-grupo">' +
+function gruposHtml(tasks) {
+  return '<div class="tr-grupos tr-modo-' + S.layout + '">' + gruposDe(tasks).map(function (g) {
+    return '<section class="tr-grupo">' +
       '<div class="tr-grupo-rot"><span class="bolinha" style="background:' + g.cor + '"></span>' +
-        esc(nome) + '<span class="conta">' + g.itens.length + "</span></div>" +
+        esc(g.nome) + '<span class="conta">' + g.itens.length + "</span></div>" +
       '<div class="lista">' + g.itens.map(cartao).join("") + "</div>" +
     "</section>";
+  }).join("") + "</div>";
+}
+
+function htmlLista() {
+  var tasks = filtradas();
+  S.visiveis = tasks.map(function (t) { return t.id; });
+  if (!tasks.length) {
+    return '<div class="vazio"><span class="emoji">🗂️</span><h3>Nada por aqui</h3>' +
+      "<p>Nenhuma tarefa bate com esses filtros. Tente \"Tudo\" no período ou limpe o status.</p></div>";
+  }
+  return gruposHtml(tasks);
+}
+
+/* ============================================================
+   Equipe: o andamento geral
+   ============================================================ */
+function ativoHa(ms) {
+  if (!ms) return "sem atividade";
+  var min = Math.floor((Date.now() - ms) / 60000);
+  if (min < 60) return "ativo agora há pouco";
+  var h = Math.floor(min / 60);
+  if (h < 24) return "ativo há " + h + "h";
+  var d = Math.floor(h / 24);
+  return d === 1 ? "ativo ontem" : "ativo há " + d + " dias";
+}
+
+function agregarEquipe() {
+  var corte = Date.now() - S.diasEquipe * 86400000;
+  var mapa = new Map();
+  var tot = { abertas: 0, vencidas: 0, concl: 0, semDono: 0 };
+
+  S.tasks.forEach(function (t) {
+    var feita = fechada(t);
+    var conclRecente = feita && (t.fechadaEm || t.updated || 0) >= corte;
+    var ids = t.assigneesIds && t.assigneesIds.length ? t.assigneesIds : ["sem"];
+    if (!feita) { tot.abertas++; if (t.prazo === "vencida") tot.vencidas++; if (ids[0] === "sem") tot.semDono++; }
+    if (conclRecente) tot.concl++;
+
+    ids.forEach(function (id, i) {
+      var p = mapa.get(id);
+      if (!p) {
+        p = { id: id, nome: id === "sem" ? "Sem responsável" : (t.assignees[i] || id),
+          abertas: 0, vencidas: 0, hoje: 0, concl: 0, ultima: 0, porStatus: new Map() };
+        mapa.set(id, p);
+      }
+      if (conclRecente) p.concl++;
+      if (!feita) {
+        p.abertas++;
+        if (t.prazo === "vencida") p.vencidas++;
+        if (t.prazo === "hoje") p.hoje++;
+        var k = t.status || "sem status";
+        if (!p.porStatus.has(k)) p.porStatus.set(k, { nome: k, cor: corHex(t.statusColor), n: 0, rank: rankStatus(t) });
+        p.porStatus.get(k).n++;
+      }
+      if ((t.updated || 0) > p.ultima) p.ultima = t.updated;
+    });
   });
-  alvo.innerHTML = html;
+
+  var pessoas = Array.from(mapa.values()).sort(function (a, b) {
+    if ((a.id === "sem") !== (b.id === "sem")) return a.id === "sem" ? 1 : -1;
+    return b.abertas - a.abertas || b.concl - a.concl || a.nome.localeCompare(b.nome, "pt-BR");
+  });
+  return { tot: tot, pessoas: pessoas };
+}
+
+function iniciais(nome) {
+  var p = String(nome).trim().split(/\s+/);
+  return ((p[0] || "?")[0] + (p.length > 1 ? p[p.length - 1][0] : "")).toUpperCase();
+}
+function matiz(txt) {
+  var h = 7;
+  for (var i = 0; i < txt.length; i++) h = (h * 131 + txt.charCodeAt(i) * 17) % 360;
+  return h;
+}
+
+function filtrosEquipe() {
+  if (S.carregando) return "";
+  var a = agregarEquipe().tot;
+  var tile = function (n, rotulo, tom, id) {
+    var tag = id ? "button" : "div";
+    return "<" + tag + ' class="tr-tile ' + tom + (id && S.pessoa === id ? " ativo" : "") + '"' +
+      (id ? ' data-pessoa="' + id + '"' : "") + "><b>" + n + "</b><span>" + rotulo + "</span></" + tag + ">";
+  };
+  return '<div class="tr-tiles">' +
+    tile(a.abertas, "Em aberto", "") +
+    tile(a.vencidas, "Vencidas", a.vencidas ? "perigo" : "") +
+    tile(a.concl, "Concluídas em " + S.diasEquipe + "d", "ok") +
+    tile(a.semDono, "Sem responsável", a.semDono ? "alerta" : "", a.semDono ? "sem" : "") +
+  "</div>" +
+  linha("Andamento dos últimos", [7, 30].map(function (d) {
+    return chip(d + " dias", S.diasEquipe === d, "data-dias", String(d), "", null);
+  }).join(""));
+}
+
+function cartaoPessoa(p) {
+  var segmentos = Array.from(p.porStatus.values()).sort(function (a, b) { return a.rank - b.rank; })
+    .map(function (s) {
+      return '<i style="flex:' + s.n + ";background:" + s.cor + '" title="' + esc(s.nome) + ": " + s.n + '"></i>';
+    }).join("");
+  var legenda = Array.from(p.porStatus.values()).sort(function (a, b) { return a.rank - b.rank; }).slice(0, 4)
+    .map(function (s) { return esc(s.nome) + " " + s.n; }).join(" · ");
+  var semDono = p.id === "sem";
+  return '<button class="tr-pessoa' + (S.pessoa === p.id ? " ativa" : "") + (semDono ? " sem" : "") + '" data-pessoa="' + esc(p.id) + '">' +
+    '<span class="tr-pessoa-topo">' +
+      '<span class="tr-avatar" style="background:' + (semDono ? "var(--texto-3)" : "hsl(" + matiz(p.nome + p.id) + " 52% 46%)") + '">' + (semDono ? "?" : esc(iniciais(p.nome))) + "</span>" +
+      '<span class="tr-pessoa-id"><strong>' + esc(p.nome) + (p.id === idEu() ? " (você)" : "") + "</strong>" +
+        "<small>" + esc(ativoHa(p.ultima)) + "</small></span>" +
+      '<span class="tr-pessoa-num"><b>' + p.abertas + "</b><small>em aberto</small></span>" +
+    "</span>" +
+    '<span class="tr-barra-st">' + (segmentos || '<i style="flex:1;background:var(--separador)"></i>') + "</span>" +
+    (legenda ? '<span class="tr-legenda">' + legenda + "</span>" : "") +
+    '<span class="tr-pessoa-mini">' +
+      '<span class="' + (p.vencidas ? "v" : "") + '">' + p.vencidas + " vencida" + (p.vencidas === 1 ? "" : "s") + "</span>" +
+      "<span>" + p.hoje + " hoje</span>" +
+      '<span class="c">' + p.concl + " concluída" + (p.concl === 1 ? "" : "s") + " em " + S.diasEquipe + "d</span>" +
+    "</span></button>";
+}
+
+function htmlEquipe() {
+  var ag = agregarEquipe();
+  S.visiveis = [];
+  if (!ag.pessoas.length) {
+    return '<div class="vazio"><span class="emoji">👥</span><h3>Sem movimento</h3><p>Nenhuma tarefa encontrada na equipe.</p></div>';
+  }
+  var html = (S.truncado
+      ? '<p class="tr-recado">Muitas tarefas: mostrei as mais recentes, então os números podem estar abaixo do real.</p>' : "") +
+    '<div class="tr-pessoas">' + ag.pessoas.map(cartaoPessoa).join("") + "</div>";
+
+  if (!S.pessoa) {
+    return html + '<p class="tr-dica">Toque numa pessoa para ver as tarefas dela.</p>';
+  }
+  var quem = ag.pessoas.filter(function (p) { return p.id === S.pessoa; })[0];
+  var tasks = filtradas();
+  S.visiveis = tasks.map(function (t) { return t.id; });
+  return html +
+    '<div class="tr-pessoa-cab"><h2>Tarefas de ' + esc(quem ? quem.nome : "—") + "</h2>" +
+      '<button class="chip" data-pessoa="">Fechar</button></div>' +
+    chipsStatus() + blocoCtrl(tasks.length) +
+    (tasks.length ? gruposHtml(tasks)
+      : '<div class="vazio"><span class="emoji">✅</span><h3>Nada em aberto</h3><p>Nenhuma tarefa com esses filtros.</p></div>');
+}
+
+/* ============================================================
+   Projetos
+   ============================================================ */
+function htmlProjetos() {
+  if (!S.projeto) {
+    S.visiveis = [];
+    return '<div class="vazio"><span class="emoji">📁</span><h3>Escolha um projeto</h3>' +
+      "<p>Abra a lista de projetos, toque em um e veja todas as tarefas dele. Dá pra filtrar só as suas e as dos últimos 7 dias.</p>" +
+      '<button class="btn" data-gaveta="1" style="margin-top:14px">Abrir projetos</button></div>';
+  }
+  return (S.truncado
+    ? '<p class="tr-recado">Projeto muito grande: mostrei as tarefas mais recentes.</p>' : "") + htmlLista();
+}
+
+/* ---- gaveta lateral ---- */
+function minhasPorProjeto() {
+  var mapa = new Map();
+  S.minhasTasks.forEach(function (t) {
+    if (fechada(t)) return;
+    var p = projetoDe(t);
+    if (!p.id) return;
+    if (!mapa.has(p.id)) mapa.set(p.id, { id: p.id, nome: p.nome, espaco: p.espaco, n: 0 });
+    mapa.get(p.id).n++;
+  });
+  return mapa;
+}
+
+function itemProjeto(id, nome, espaco, n, sub) {
+  return '<button class="tr-proj-item' + (S.projeto === id ? " ativo" : "") + '" data-projeto-sel="' + esc(id) +
+    '" data-nome="' + esc(nome) + '" data-espaco="' + esc(espaco) + '">' +
+    SVG_PASTA + '<span class="tr-proj-nome">' + esc(nome) + (sub ? "<small>" + esc(sub) + "</small>" : "") + "</span>" +
+    (n ? '<span class="n" title="Suas tarefas em aberto">' + n + "</span>" : "") + "</button>";
+}
+
+function renderGaveta() {
+  var termo = S.buscaProj.toLowerCase().trim();
+  var casa = function () {
+    if (!termo) return true;
+    return Array.prototype.slice.call(arguments).join(" ").toLowerCase().indexOf(termo) !== -1;
+  };
+  var meus = minhasPorProjeto();
+  var html = "";
+
+  var minhas = Array.from(meus.values()).filter(function (p) { return casa(p.nome, p.espaco); })
+    .sort(function (a, b) { return b.n - a.n || a.nome.localeCompare(b.nome, "pt-BR"); });
+  if (minhas.length) {
+    html += '<p class="tr-gaveta-sec">Onde tenho tarefas</p>' +
+      minhas.map(function (p) { return itemProjeto(p.id, p.nome, p.espaco, p.n, p.espaco); }).join("");
+  }
+
+  if (S.catalogo) {
+    S.catalogo.forEach(function (e) {
+      var itens = e.projetos.filter(function (p) { return casa(p.nome, e.space); });
+      if (!itens.length) return;
+      html += '<p class="tr-gaveta-sec">' + esc(e.space || "Sem espaço") + "</p>" +
+        itens.map(function (p) {
+          var sub = p.tipo === "pasta" ? (p.listas.length + " lista" + (p.listas.length === 1 ? "" : "s")) : "lista";
+          return itemProjeto(p.id, p.nome, e.space, (meus.get(p.id) || {}).n || 0, sub);
+        }).join("");
+    });
+  } else if (S.catalogoErro) {
+    html += '<p class="tr-gaveta-aviso">Não consegui listar todos os projetos: ' + esc(S.catalogoErro) + ". Estão aqui só os seus.</p>";
+  } else {
+    html += '<p class="tr-gaveta-aviso">Carregando todos os projetos…</p>';
+  }
+  if (!html) html = '<p class="tr-gaveta-aviso">Nenhum projeto com esse nome.</p>';
+  $("#gavetaCorpo").innerHTML = html;
+}
+
+function carregarCatalogo() {
+  if (S.catalogoBuscando) return;
+  S.catalogoBuscando = true;
+  api("/projetos").then(function (r) { S.catalogo = r.espacos || []; S.catalogoErro = ""; })
+    .catch(function (e) { S.catalogoErro = e.message; })
+    .then(function () { S.catalogoBuscando = false; renderGaveta(); });
+}
+
+function abrirGaveta() {
+  S.buscaProj = "";
+  $("#buscaProj").value = "";
+  renderGaveta();
+  $("#gaveta").classList.add("aberta");
+  $("#gaveta").setAttribute("aria-hidden", "false");
+  $("#cortina").classList.add("aberta");
+  if (!S.catalogo) carregarCatalogo();
+  setTimeout(function () { $("#buscaProj").focus(); }, 280);
+}
+function fecharGaveta() {
+  $("#gaveta").classList.remove("aberta");
+  $("#gaveta").setAttribute("aria-hidden", "true");
+  if (!$("#sheet").classList.contains("aberto")) $("#cortina").classList.remove("aberta");
+}
+
+function escolherProjeto(id, nome, espaco) {
+  S.projeto = id; S.projetoNome = nome; S.projetoEspaco = espaco;
+  S.resp = "todos"; S.statusSel.clear(); S.filtroPrazo = ""; S.tasks = [];
+  guardarJson(CHAVE_PROJETO, { id: id, nome: nome, espaco: espaco });
+  fecharGaveta();
+  carregar();
+}
+
+/* ============================================================
+   Copiar uma filtragem inteira: nome e id de cada tarefa
+   ============================================================ */
+function rotuloDoFiltro() {
+  var partes = [];
+  if (S.vista === "projetos") partes.push("Projeto: " + (S.projetoNome || "—"));
+  else if (S.vista === "equipe") {
+    var p = S.pessoa ? agregarEquipe().pessoas.filter(function (x) { return x.id === S.pessoa; })[0] : null;
+    partes.push("Equipe" + (p ? ": " + p.nome : ""));
+  } else partes.push("Minhas tarefas");
+  if (S.vista === "projetos" && S.resp !== "todos") {
+    var nomeResp = S.resp === "eu" ? "eu" : S.resp === "sem" ? "sem responsável" : S.resp;
+    S.tasks.forEach(function (t) { (t.assigneesIds || []).forEach(function (id, i) { if (id === S.resp) nomeResp = t.assignees[i]; }); });
+    partes.push("Responsável: " + nomeResp);
+  }
+  if (S.vista !== "equipe" && S.periodo) partes.push("mexidas nos últimos " + S.periodo + " dias");
+  if (S.statusSel.size) partes.push("Status: " + Array.from(S.statusSel).join(", "));
+  if (S.filtroPrazo) partes.push("Prazo: " + (NOME_PRAZO[S.filtroPrazo] || S.filtroPrazo));
+  if (S.busca.trim()) partes.push('Busca: "' + S.busca.trim() + '"');
+  return partes.join(" · ");
+}
+
+function linhaDaTarefa(t) {
+  return "- " + t.name + " (" + t.id + (t.customId ? " · " + t.customId : "") + ")";
+}
+
+function listaEmTexto(tasks, cabecalho) {
+  return [cabecalho + " — " + tasks.length + " tarefa" + (tasks.length === 1 ? "" : "s"), ""]
+    .concat(tasks.map(linhaDaTarefa)).join("\n") + "\n";
+}
+
+/* ============================================================
+   Render
+   ============================================================ */
+function renderConteudo() {
+  if (S.erro) {
+    S.visiveis = [];
+    return '<div class="tr-aviso"><strong>' + esc(S.erro.message) + "</strong>" +
+      "<p>" + esc(S.erro.dica || "Confira o CLICKUP_API_TOKEN e tente atualizar.") + "</p></div>";
+  }
+  if (S.vista === "projetos" && !S.projeto) return htmlProjetos();
+  if (S.carregando) { S.visiveis = []; return esqueletos(); }
+  if (S.vista === "equipe") return htmlEquipe();
+  if (S.vista === "projetos") return htmlProjetos();
+  return htmlLista();
+}
+
+function render() {
+  atualizarResumo();
+  $("#caixaBusca").hidden = (S.vista === "equipe" && !S.pessoa) || (S.vista === "projetos" && !S.projeto);
+
+  // Re-renderizar o filtro volta a faixa de chips ao inicio; guardo onde estava.
+  var rolagens = Array.prototype.map.call(document.querySelectorAll("#filtros .chips, #conteudo .chips"),
+    function (el) { return el.scrollLeft; });
+
+  $("#filtros").innerHTML = renderFiltros();
+  var alvo = $("#conteudo");
+  alvo.innerHTML = renderConteudo();
+
+  Array.prototype.forEach.call(document.querySelectorAll("#filtros .chips, #conteudo .chips"), function (el, i) {
+    if (rolagens[i]) el.scrollLeft = rolagens[i];
+  });
 
   // anima so quando a vista muda de verdade, senao filtrar faz tudo re-animar
-  var chave = [S.agrupar, S.quem, S.projeto, S.respProjeto, S.busca, S.filtroPrazo, S.periodo, S.fechadas, S.subtarefas,
-    Array.from(S.statusOcultos).sort().join(",")].join("|");
+  var chave = [S.vista, S.agrupar, S.layout, S.projeto, S.pessoa, S.resp, S.busca, S.filtroPrazo, S.periodo,
+    S.fechadas, S.subtarefas, Array.from(S.statusSel).sort().join(",")].join("|");
   if (chave !== render._vista) {
     render._vista = chave;
     alvo.querySelectorAll(".lista").forEach(function (l) { l.classList.add("animar"); });
@@ -448,11 +804,21 @@ function atualizarResumo() {
   var alvo = $("#resumoTopo");
   if (S.erro) return (alvo.textContent = "Não consegui falar com o ClickUp.");
   if (S.carregando) return (alvo.textContent = "Carregando…");
-  var vencidas = S.prazos.vencida || 0;
-  var hoje = S.prazos.hoje || 0;
+  var h = hora(S.carregadoEm) + (S.doCache ? " (cache)" : "");
+  if (S.vista === "equipe") {
+    var ag = agregarEquipe();
+    return (alvo.textContent = ag.pessoas.length + " pessoa(s) · " + ag.tot.abertas + " em aberto, " +
+      ag.tot.vencidas + " vencida(s) · " + h);
+  }
+  if (S.vista === "projetos") {
+    return (alvo.textContent = S.projeto ? S.projetoNome + " · " + filtradas().length + " tarefa(s) na vista · " + h
+      : "Escolha um projeto para ver as tarefas.");
+  }
+  var abertas = S.tasks.filter(function (t) { return !fechada(t); });
   var quem = S.usuario && S.usuario.nome ? S.usuario.nome + " · " : "";
-  alvo.textContent = quem + S.tasks.length + " tarefa(s), " + vencidas + " vencida(s), " +
-    hoje + " para hoje · " + hora(S.carregadoEm) + (S.doCache ? " (cache)" : "");
+  alvo.textContent = quem + abertas.length + " em aberto, " +
+    abertas.filter(function (t) { return t.prazo === "vencida"; }).length + " vencida(s), " +
+    abertas.filter(function (t) { return t.prazo === "hoje"; }).length + " para hoje · " + h;
 }
 
 /* ============================================================
@@ -461,7 +827,7 @@ function atualizarResumo() {
 function pintarBarraSel() {
   var n = S.selecionadas.size;
   $("#barraPlano").hidden = n === 0;
-  // Esconder um status nao desmarca nada. Sem este aviso, "3 selecionadas" com duas
+  // Trocar o filtro nao desmarca nada. Sem este aviso, "3 selecionadas" com duas
   // invisiveis parece bug.
   var fora = 0;
   S.selecionadas.forEach(function (id) { if (S.visiveis.indexOf(id) === -1) fora++; });
@@ -528,8 +894,7 @@ function tarefaEmJson(t, d) {
    Detalhe da tarefa
    ============================================================ */
 function corpoDetalhe(id) {
-  var t = null;
-  S.tasks.forEach(function (x) { if (x.id === id) t = x; });
+  var t = achar(id);
   if (!t) return "";
   var d = S.detalhes.get(id);
   var texto = String((d && d.description) || t.description || "").trim();
@@ -620,8 +985,7 @@ function carregarDetalhe(id, nome) {
 }
 
 function abrirTarefa(id) {
-  var t = null;
-  S.tasks.forEach(function (x) { if (x.id === id) t = x; });
+  var t = achar(id);
   if (!t) return;
   abrirSheet(t.name, corpoDetalhe(id));
   if (!S.detalhes.has(id)) carregarDetalhe(id, t.name);
@@ -664,14 +1028,13 @@ function enviarStatus(id, botao) {
   recado(id, "Mudando…");
   api("/tasks/" + encodeURIComponent(id) + "/status", { method: "PUT", body: JSON.stringify({ status: status }) })
     .then(function (r) {
-      S.tasks.forEach(function (x) { if (x.id === id) x.status = r.status; });
+      var tt = achar(id); if (tt) tt.status = r.status;
       toast("Status agora é " + r.status);
       return carregar();
     })
     .then(function () {
       // carregar() limpa os detalhes; busca de novo pro selo e os botoes de copiar voltarem
-      var t = null;
-      S.tasks.forEach(function (x) { if (x.id === id) t = x; });
+      var t = achar(id);
       if (t) return carregarDetalhe(id, t.name);
     })
     .then(function () {
@@ -879,92 +1242,161 @@ function abrirOpcoes() {
   });
 }
 
+
 /* ============================================================
    Carga
    ============================================================ */
+function aplicarMeta(d) {
+  if (d.usuario) S.usuario = d.usuario;
+  if (d.somenteLeitura != null) S.somenteLeitura = d.somenteLeitura;
+  if ("groq" in d) S.temGroq = Boolean(d.groq);
+  S.carregadoEm = d.carregadoEm || Date.now();
+  S.doCache = Boolean(d.cache);
+  S.truncado = Boolean(d.truncado);
+}
+
 function carregar() {
   S.erro = null;
+  var vista = S.vista;
+  if (vista === "projetos" && !S.projeto) {
+    S.tasks = [];
+    S.carregando = false;
+    return render();
+  }
+  var meu = ++S.reqId;   // resposta de uma vista que o usuario ja deixou nao pode sobrescrever a atual
   if (!S.tasks.length) S.carregando = true;
   render();
 
-  var qs = new URLSearchParams({
-    closed: S.fechadas ? "1" : "0",
-    subtasks: S.subtarefas ? "1" : "0",
-  });
-  if (S.filtroPrazo) qs.set("due", S.filtroPrazo);
-  if (S.periodo) qs.set("atividade", String(S.periodo));
-  var quemPedido = quemEfetivo();
-  if (quemPedido !== "eu") qs.set("quem", quemPedido);
+  var rota;
+  if (vista === "equipe") rota = "/equipe?dias=" + S.diasEquipe;
+  else {
+    var qs = new URLSearchParams({ closed: S.fechadas ? "1" : "0", subtasks: "1" });
+    if (vista === "projetos") { qs.set("quem", "todos"); qs.set("projeto", S.projeto); }
+    rota = "/tasks?" + qs.toString();
+  }
 
-  return api("/tasks?" + qs.toString()).then(function (d) {
+  return api(rota).then(function (d) {
+    if (meu !== S.reqId) return;
+    aplicarMeta(d);
     S.tasks = d.tasks;
-    S.prazos = d.prazos || {};
-    S.atividade = d.atividade || {};
-    S.usuario = d.usuario;
-    S.somenteLeitura = d.somenteLeitura;
-    S.temGroq = Boolean(d.groq);
-    S.truncado = Boolean(d.truncado);
-    S.quemCarregado = d.quem || quemPedido;
-    S.carregadoEm = d.carregadoEm;
-    S.doCache = d.cache;
+    if (vista === "minhas") S.minhasTasks = d.tasks;
     S.detalhes.clear();
-    Array.from(S.selecionadas).forEach(function (id) {
-      if (!d.tasks.some(function (t) { return t.id === id; })) S.selecionadas.delete(id);
-    });
+    Array.from(S.selecionadas).forEach(function (id) { if (!achar(id)) S.selecionadas.delete(id); });
     S.carregando = false;
     render();
   }).catch(function (e) {
+    if (meu !== S.reqId) return;
     S.carregando = false;
     S.erro = e;
     render();
   });
 }
 
+function mudarVista(v) {
+  if (v === S.vista) return;
+  S.vista = v;
+  S.statusSel.clear(); S.filtroPrazo = ""; S.pessoa = ""; S.busca = "";
+  $("#campoBusca").value = "";
+  $("#caixaBusca").classList.remove("tem-texto");
+  S.tasks = v === "minhas" ? S.minhasTasks : [];
+  S.truncado = false;
+  $("#abasVista").querySelectorAll("button").forEach(function (b) {
+    b.classList.toggle("ativo", b.dataset.vista === v);
+  });
+  moverIndicador();
+  if (v === "projetos" && !S.projeto) {
+    S.carregando = false;
+    render();
+    return abrirGaveta();
+  }
+  carregar();
+}
+
 /* ============================================================
    Eventos
    ============================================================ */
+function alternar(conjunto, valor) {
+  if (conjunto.has(valor)) conjunto.delete(valor); else conjunto.add(valor);
+}
+
 document.addEventListener("click", function (ev) {
   var alvo;
 
+  if ((alvo = ev.target.closest("[data-vista]"))) return mudarVista(alvo.dataset.vista);
+
   if ((alvo = ev.target.closest("[data-prazo]"))) {
-    S.filtroPrazo = alvo.dataset.prazo;
-    return carregar();
+    S.filtroPrazo = S.filtroPrazo === alvo.dataset.prazo ? "" : alvo.dataset.prazo;
+    return render();
   }
   if ((alvo = ev.target.closest("[data-periodo]"))) {
     S.periodo = Number(alvo.dataset.periodo);
+    return render();
+  }
+  if ((alvo = ev.target.closest("[data-dias]"))) {
+    S.diasEquipe = Number(alvo.dataset.dias);
     return carregar();
   }
   if ((alvo = ev.target.closest("[data-liga]"))) {
-    if (alvo.dataset.liga === "fechadas") S.fechadas = !S.fechadas;
-    else S.subtarefas = !S.subtarefas;
-    return carregar();
+    if (alvo.dataset.liga === "fechadas") {
+      S.fechadas = !S.fechadas;
+      // Equipe ja traz as concluidas recentes; as outras vistas precisam buscar
+      return S.vista === "equipe" ? render() : carregar();
+    }
+    S.subtarefas = !S.subtarefas;
+    return render();
   }
+  if ((alvo = ev.target.closest("[data-layout]"))) {
+    S.layout = alvo.dataset.layout;
+    guardarJson(CHAVE_LAYOUT, S.layout);
+    return render();
+  }
+  if ((alvo = ev.target.closest("[data-status-alvo]"))) {
+    alternar(S.statusSel, alvo.dataset.statusAlvo);
+    return render();
+  }
+  if (ev.target.closest("[data-status-todos]")) {
+    S.statusSel.clear();
+    return render();
+  }
+  if ((alvo = ev.target.closest("[data-resp]"))) {
+    S.resp = alvo.dataset.resp;
+    return render();
+  }
+  if ((alvo = ev.target.closest("[data-pessoa]"))) {
+    var quemId = alvo.dataset.pessoa;
+    S.pessoa = S.pessoa === quemId ? "" : quemId;
+    S.statusSel.clear();
+    render();
+    if (S.pessoa) requestAnimationFrame(function () {
+      var cab = document.querySelector(".tr-pessoa-cab");
+      if (cab) cab.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return;
+  }
+  if (ev.target.closest("[data-gaveta]")) return abrirGaveta();
+  if ((alvo = ev.target.closest("[data-projeto-sel]"))) {
+    return escolherProjeto(alvo.dataset.projetoSel, alvo.dataset.nome, alvo.dataset.espaco);
+  }
+
   if (ev.target.closest("[data-marcar-visiveis]")) {
     S.visiveis.forEach(function (id) { S.selecionadas.add(id); });
     return render();
   }
   if ((alvo = ev.target.closest("[data-sel]"))) {
     var id = alvo.dataset.sel;
-    if (S.selecionadas.has(id)) S.selecionadas.delete(id);
-    else S.selecionadas.add(id);
+    alternar(S.selecionadas, id);
     var cartaoEl = alvo.closest(".tr-tarefa");
     var marcado = S.selecionadas.has(id);
     alvo.setAttribute("aria-pressed", String(marcado));
     if (cartaoEl) cartaoEl.classList.toggle("marcada", marcado);
     return pintarBarraSel();
   }
-  if ((alvo = ev.target.closest("[data-status-alvo]"))) {
-    var st = alvo.dataset.statusAlvo;
-    if (S.statusOcultos.has(st)) S.statusOcultos.delete(st);
-    else S.statusOcultos.add(st);
-    salvarStatusOcultos();
-    return render();
+
+  if (ev.target.closest("[data-copiar-lista]")) {
+    var visiveis = ordenarPorGrupo(filtradas());
+    return copiar(listaEmTexto(visiveis, rotuloDoFiltro()), visiveis.length + " tarefa(s) copiadas com nome e id");
   }
-  if (ev.target.closest("[data-status-todos]")) {
-    S.statusOcultos.clear();
-    salvarStatusOcultos();
-    return render();
-  }
+
   if ((alvo = ev.target.closest("[data-plano-horas]"))) {
     S.planoJanela = Number(alvo.dataset.planoHoras);
     if (S.planoUltimo) abrirSheet("Ordem de execução", corpoPlano(S.planoUltimo));
@@ -999,34 +1431,11 @@ document.addEventListener("click", function (ev) {
   if ((alvo = ev.target.closest("[data-status]"))) return enviarStatus(alvo.dataset.status, alvo);
   if ((alvo = ev.target.closest("[data-copiar-tudo], [data-copiar-json]"))) {
     var idc = alvo.dataset.copiarTudo || alvo.dataset.copiarJson;
-    var tc = null;
-    S.tasks.forEach(function (x) { if (x.id === idc) tc = x; });
+    var tc = achar(idc);
     var dc = S.detalhes.get(idc);
     if (!tc || !dc) return toast("Ainda carregando a tarefa");
     if (alvo.dataset.copiarJson) return copiar(tarefaEmJson(tc, dc), "JSON copiado");
     return copiar(tarefaEmTexto(tc, dc), "Tarefa copiada com comentários e ids");
-  }
-  if ((alvo = ev.target.closest("[data-pessoa]"))) {
-    S.quem = alvo.dataset.pessoa;
-    return carregar();
-  }
-  if ((alvo = ev.target.closest("[data-resp]"))) {
-    S.respProjeto = alvo.dataset.resp;
-    S.projeto = "";
-    return render();
-  }
-  if ((alvo = ev.target.closest("[data-projeto]"))) {
-    S.projeto = alvo.dataset.projeto;
-    return render();
-  }
-  if ((alvo = ev.target.closest("[data-quem-aba]"))) {
-    var aba = alvo.dataset.quemAba;
-    if ((aba === "eu") === (S.quem === "eu")) return;
-    S.quem = aba === "eu" ? "eu" : "todos";
-    $("#abasQuem").querySelectorAll("button").forEach(function (x) { x.classList.toggle("ativo", x === alvo); });
-    moverIndicadores();
-    if (aba === "equipe") garantirMembros();
-    return carregar();
   }
   if ((alvo = ev.target.closest("[data-copiar]"))) {
     copiar("[CU-" + alvo.dataset.copiar + "]", "Copiado");
@@ -1034,13 +1443,30 @@ document.addEventListener("click", function (ev) {
   }
 });
 
+document.addEventListener("change", function (ev) {
+  if (ev.target.id === "selAgrupar") {
+    S.agrupar = ev.target.value;
+    render();
+  }
+});
+
 $("#btnPlano").addEventListener("click", gerarPlano);
+$("#btnCopiarSel").addEventListener("click", function () {
+  var tasks = Array.from(S.selecionadas).map(achar).filter(Boolean);
+  if (!tasks.length) return;
+  copiar(listaEmTexto(tasks, "Selecionadas"), tasks.length + " tarefa(s) copiadas com nome e id");
+});
 $("#btnLimparSel").addEventListener("click", function () {
   S.selecionadas.clear();
   render();
 });
 $("#btnAtualizar").addEventListener("click", function () { carregar(); });
 $("#btnOpcoes").addEventListener("click", abrirOpcoes);
+$("#btnFechaGaveta").addEventListener("click", fecharGaveta);
+$("#buscaProj").addEventListener("input", function (ev) {
+  S.buscaProj = ev.target.value;
+  renderGaveta();
+});
 
 var buscaTimer = null;
 $("#campoBusca").addEventListener("input", function (ev) {
@@ -1056,31 +1482,17 @@ $("#btnLimpar").addEventListener("click", function () {
   render();
 });
 
-/* Segmentados: mesma mecanica do app principal, um indicador por nav. */
-function moverIndicadorDe(nav, ind) {
-  var ativo = nav.querySelector("button.ativo");
+/* Segmentado das vistas: mesma mecanica do app principal. */
+function moverIndicador() {
+  var ativo = $("#abasVista").querySelector("button.ativo");
+  var ind = $("#indicadorVista");
   if (!ativo) return;
   ind.style.width = ativo.offsetWidth + "px";
   ind.style.transform = "translateX(" + (ativo.offsetLeft - 2) + "px)";
 }
-function moverIndicadores() {
-  moverIndicadorDe($("#abasGrupo"), $("#indicadorGrupo"));
-  moverIndicadorDe($("#abasQuem"), $("#indicadorQuem"));
-}
-$("#abasGrupo").querySelectorAll("button").forEach(function (b) {
-  b.addEventListener("click", function () {
-    S.agrupar = b.dataset.grupo;
-    $("#abasGrupo").querySelectorAll("button").forEach(function (x) {
-      x.classList.toggle("ativo", x === b);
-    });
-    moverIndicadores();
-    if (S.agrupar === "projeto") garantirMembros();
-    // Projeto precisa das tarefas de todo mundo; so refaz a busca se o escopo mudou
-    if (quemEfetivo() !== S.quemCarregado) carregar(); else render();
-  });
-});
-window.addEventListener("resize", moverIndicadores);
-requestAnimationFrame(moverIndicadores);
+window.addEventListener("resize", moverIndicador);
+requestAnimationFrame(moverIndicador);
+
 
 var _rolou = false;
 addEventListener("scroll", function () {
@@ -1089,5 +1501,7 @@ addEventListener("scroll", function () {
   _rolou = agora;
   $("#barra").classList.toggle("rolou", agora);
 }, { passive: true });
+
+
 
 carregar();

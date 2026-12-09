@@ -171,6 +171,7 @@ export function limparTask(t, workspace = "") {
     prazo: classificarPrazo(dueDate),
     updated: t.date_updated ? Number(t.date_updated) : null,
     created: t.date_created ? Number(t.date_created) : null,
+    fechadaEm: t.date_closed || t.date_done ? Number(t.date_closed || t.date_done) : null,
     list: t.list?.name || "",
     listId: t.list?.id || "",
     folder: t.folder?.hidden ? "" : t.folder?.name || "",
@@ -239,9 +240,11 @@ export async function buscarMembros() {
  * Para os outros, o ClickUp devolve as mais mexidas primeiro; se bater no teto de
  * paginas, `truncado` avisa que ficou coisa velha de fora.
  */
-export async function coletarTasks({ fechadas = false, subtarefas = true, quem = "eu" } = {}) {
+export async function coletarTasks({ fechadas = false, subtarefas = true, quem = "eu", projeto = "", desde = 0 } = {}) {
   if (cfg.mock) {
     const lista = mock.tasks
+      .filter((t) => !projeto || (projeto.startsWith("f:") ? t.folderId === projeto.slice(2) : t.listId === projeto.slice(2)))
+      .filter((t) => !desde || (t.updated || 0) >= desde)
       .filter((t) => fechadas || (t.statusType !== "closed" && t.statusType !== "done"))
       .filter((t) => subtarefas || !t.subtarefa)
       .filter((t) => quem === "todos" || (t.assigneesIds || ["1"]).includes(quem === "eu" ? "1" : quem))
@@ -265,6 +268,11 @@ export async function coletarTasks({ fechadas = false, subtarefas = true, quem =
         page: String(pagina),
       });
       if (quem !== "todos") qs.set("assignees[]", quem === "eu" ? String(usuario.id) : String(quem));
+      // projeto = "f:<id da pasta>" ou "l:<id da lista>": o ClickUp filtra no servidor,
+      // entao um projeto grande nao some no teto de paginas
+      if (projeto.startsWith("f:")) qs.set("project_ids[]", projeto.slice(2));
+      else if (projeto.startsWith("l:")) qs.set("list_ids[]", projeto.slice(2));
+      if (desde) qs.set("date_updated_gt", String(desde));
       const dados = await cu("/team/" + ws.id + "/task?" + qs.toString());
       const lote = dados?.tasks || [];
       for (const t of lote) {
@@ -323,6 +331,37 @@ export async function statusesDaLista(listId) {
   if (cfg.mock) return mock.statuses;
   const lista = await cu("/list/" + encodeURIComponent(listId));
   return (lista?.statuses || []).map((s) => ({ nome: s.status, cor: s.color || "#8B90A0", tipo: s.type || "" }));
+}
+
+/* ------------------------------ projetos ------------------------------ */
+/* Catalogo: espaco > projeto. Projeto e uma pasta (que agrupa listas) ou uma lista
+   solta. Custa 1 + 2 chamadas por espaco, entao fica em memoria por 10 minutos. */
+let _catalogo = { em: 0, valor: null };
+
+export async function buscarCatalogo() {
+  if (cfg.mock) return mock.catalogo();
+  if (_catalogo.valor && Date.now() - _catalogo.em < 600000) return _catalogo.valor;
+  const saida = [];
+  for (const ws of await buscarWorkspaces()) {
+    const espacos = (await cu("/team/" + ws.id + "/space?archived=false"))?.spaces || [];
+    const porEspaco = await Promise.all(espacos.map(async (e) => {
+      const [pastas, listas] = await Promise.all([
+        cu("/space/" + e.id + "/folder?archived=false").catch(() => ({ folders: [] })),
+        cu("/space/" + e.id + "/list?archived=false").catch(() => ({ lists: [] })),
+      ]);
+      const projetos = [
+        ...(pastas?.folders || []).filter((f) => !f.hidden).map((f) => ({
+          id: "f:" + f.id, nome: f.name || "", tipo: "pasta",
+          listas: (f.lists || []).map((l) => ({ id: String(l.id), nome: l.name || "" })),
+        })),
+        ...(listas?.lists || []).map((l) => ({ id: "l:" + l.id, nome: l.name || "", tipo: "lista", listas: [] })),
+      ];
+      return { space: e.name || "", spaceId: String(e.id), projetos };
+    }));
+    saida.push(...porEspaco);
+  }
+  _catalogo = { em: Date.now(), valor: saida };
+  return saida;
 }
 
 /* ------------------------------ escrita ------------------------------ */
@@ -386,13 +425,21 @@ export const mock = {
     { nome: "em revisao", cor: "#E5A100", tipo: "custom" },
     { nome: "concluido", cor: "#4CAF50", tipo: "done" },
   ],
+  catalogo() {
+    return [
+      { space: "Produtos", spaceId: "s1", projetos: [
+        { id: "f:f1", nome: "Gift Catcher", tipo: "pasta", listas: [{ id: "1", nome: "Sprint 12" }] },
+        { id: "l:3", nome: "Infra", tipo: "lista", listas: [] } ] },
+      { space: "Clientes", spaceId: "s2", projetos: [{ id: "l:2", nome: "Backlog", tipo: "lista", listas: [] }] },
+    ];
+  },
   comentarios: {},
   tasks: [
     {
       id: "86ak74kz7", customId: "", name: "Cota de brinde por CPF no totem",
       url: "https://app.clickup.com/t/90133024554/86ak74kz7", status: "em progresso", statusType: "custom",
       statusColor: "#5B9FD6", priority: "high", dueDate: Date.now() - 2 * dia, updated: Date.now() - 3600000,
-      created: Date.now() - 12 * dia, list: "Sprint 12", listId: "1", folder: "Gift Catcher",
+      created: Date.now() - 12 * dia, list: "Sprint 12", listId: "1", folder: "Gift Catcher", folderId: "f1",
       space: "Produtos", workspace: "Workspace de exemplo", tags: ["backend"], subtarefa: false,
       assignees: ["Voce", "Pedro"], assigneesIds: ["1", "2"],
       description: "## Regra\nLimitar **um brinde por CPF** por ativacao.\n\n- Validar no `POST /resgate`\n- Contador em Redis com TTL do evento",
@@ -408,7 +455,7 @@ export const mock = {
       id: "86ak74kz9", customId: "", name: "Revisar copy da tela de agradecimento", url: "",
       status: "em revisao", statusType: "custom", statusColor: "#E5A100", priority: "normal",
       dueDate: Date.now() + 3 * dia, updated: Date.now() - 2 * dia, created: Date.now() - 5 * dia,
-      list: "Sprint 12", listId: "1", folder: "Gift Catcher", space: "Produtos",
+      list: "Sprint 12", listId: "1", folder: "Gift Catcher", folderId: "f1", space: "Produtos",
       workspace: "Workspace de exemplo", tags: [], subtarefa: false, assignees: ["Voce"], assigneesIds: ["1"],
       description: "Texto atual esta generico demais. Ver referencia em https://exemplo.com/copy",
     },

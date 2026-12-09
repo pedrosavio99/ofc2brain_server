@@ -35,6 +35,14 @@ Para desligar o módulo, comente as duas. O app volta ao que era.
       env.example
       README.md
 
+## A tela
+
+Três vistas: **Minhas** (o que eu faço), **Equipe** (andamento de cada pessoa,
+clique para ver as tarefas) e **Projetos** (gaveta lateral para escolher o
+projeto; filtra por responsável, status e período). Os filtros rodam no
+navegador, então trocar de chip é instantâneo. Todo filtro tem o botão
+"Copiar N tarefas", que copia nome e id de cada uma.
+
 ## Rotas
 
 Todas sob o prefixo de montagem, que é `/trabalho`.
@@ -45,7 +53,9 @@ Todas sob o prefixo de montagem, que é `/trabalho`.
 | GET | `/trabalho/api/health` | Diagnóstico: token, Groq, modo de escrita |
 | GET | `/trabalho/api/me` | Usuário do token e workspaces |
 | GET | `/trabalho/api/tasks` | Lista de tarefas, com os filtros |
-| GET | `/trabalho/api/membros` | Pessoas dos workspaces (aba Equipe) |
+| GET | `/trabalho/api/membros` | Pessoas dos workspaces |
+| GET | `/trabalho/api/equipe?dias=7` | Panorama da equipe: tudo em aberto + o mexido na janela (7 ou 30), de todo mundo |
+| GET | `/trabalho/api/projetos` | Catálogo espaço > projeto (pasta ou lista solta), cache de 10 min |
 | GET | `/trabalho/api/tasks/:id` | Tarefa completa: descrição em markdown, subtarefas e comentários, com ids |
 | GET | `/trabalho/api/tasks/:id/statuses` | Status válidos da lista da tarefa |
 | POST | `/trabalho/api/tasks/:id/comment` | Comenta na tarefa |
@@ -60,7 +70,7 @@ Parâmetros de `/trabalho/api/tasks`:
     atividade=      7 ou 30, em dias desde a última mexida
     q=              busca livre
     space=          filtra por espaço
-    projeto=        filtra por projeto (pasta; sem pasta, a lista)
+    projeto=        f:<id da pasta> ou l:<id da lista>, filtrado no ClickUp
     quem=           eu (padrão), todos ou o id de uma pessoa
     ordem=          prazo (padrão) ou atualizada
 

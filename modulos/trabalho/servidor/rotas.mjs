@@ -10,7 +10,7 @@
  */
 import {
   cfg, ErroHttp, exigirToken,
-  buscarUsuario, buscarWorkspaces, buscarMembros, buscarTasks, coletarTasks, buscarTask, buscarTaskCompleta, statusesDaLista,
+  buscarUsuario, buscarWorkspaces, buscarMembros, buscarCatalogo, buscarTasks, coletarTasks, buscarTask, buscarTaskCompleta, statusesDaLista,
   comentar, mudarStatus, contarPrazos, ordenarPorPrazo, PRAZOS,
   dentroDaAtividade, contarAtividade, ATIVIDADES,
   coletarMeusComentarios, MAX_TASKS_DAILY,
@@ -123,6 +123,9 @@ async function listar(url) {
   const busca = (url.searchParams.get("q") || "").toLowerCase().trim();
   const ordem = url.searchParams.get("ordem") || "prazo";
   const projeto = url.searchParams.get("projeto") || "";
+  if (projeto && !/^[fl]:[A-Za-z0-9_-]{1,40}$/.test(projeto)) {
+    throw new ErroHttp(400, "Filtro projeto invalido: " + projeto, "Use f:<id da pasta> ou l:<id da lista>.");
+  }
   const atividade = Number(url.searchParams.get("atividade") || 0);
   if (atividade && !ATIVIDADES.includes(atividade)) {
     throw new ErroHttp(400, "Filtro atividade invalido: " + atividade, "Use " + ATIVIDADES.join(" ou ") + ", em dias.");
@@ -133,8 +136,8 @@ async function listar(url) {
     throw new ErroHttp(400, "Filtro quem invalido: " + quem, "Use eu, todos ou o id de uma pessoa.");
   }
 
-  const base = await comCache("tasks:" + fechadas + ":" + subtarefas + ":" + quem, async () => {
-    const coleta = await coletarTasks({ fechadas, subtarefas, quem });
+  const base = await comCache("tasks:" + fechadas + ":" + subtarefas + ":" + quem + ":" + projeto, async () => {
+    const coleta = await coletarTasks({ fechadas, subtarefas, quem, projeto });
     return {
       usuario: await buscarUsuario(),
       tasks: coleta.tasks,
@@ -150,7 +153,6 @@ async function listar(url) {
   }
   if (atividade) tasks = tasks.filter((t) => dentroDaAtividade(t, atividade));
   if (espaco) tasks = tasks.filter((t) => t.space === espaco);
-  if (projeto) tasks = tasks.filter((t) => (t.folder || t.list) === projeto);
   if (busca) {
     tasks = tasks.filter((t) =>
       [t.name, t.list, t.folder, t.space, t.status, t.id, t.customId, t.tags.join(" ")]
@@ -206,6 +208,38 @@ export async function rotear(req, url) {
   if (metodo === "GET" && rota === "/api/membros") {
     exigirToken();
     return { membros: await buscarMembros() };
+  }
+
+  if (metodo === "GET" && rota === "/api/projetos") {
+    exigirToken();
+    return { espacos: await buscarCatalogo() };
+  }
+
+  if (metodo === "GET" && rota === "/api/equipe") {
+    exigirToken();
+    const dias = Number(url.searchParams.get("dias") || 7);
+    if (!ATIVIDADES.includes(dias)) {
+      throw new ErroHttp(400, "Janela invalida: " + dias, "Use " + ATIVIDADES.join(" ou ") + ", em dias.");
+    }
+    // Panorama: tudo que esta aberto, de todo mundo, mais o que foi mexido (concluidas
+    // incluidas) na janela. Sem a descricao: sao centenas de tarefas e ela nao entra na conta.
+    const base = await comCacheTtl("equipe:" + dias, cfg.cacheMs, async () => {
+      const abertas = await coletarTasks({ fechadas: false, subtarefas: true, quem: "todos" });
+      const recentes = await coletarTasks({
+        fechadas: true, subtarefas: true, quem: "todos", desde: Date.now() - dias * 86400000,
+      });
+      const mapa = new Map();
+      for (const t of abertas.tasks) mapa.set(t.id, t);
+      for (const t of recentes.tasks) if (!mapa.has(t.id)) mapa.set(t.id, t);
+      return {
+        usuario: await buscarUsuario(),
+        dias,
+        tasks: [...mapa.values()].map((t) => ({ ...t, description: "" })),
+        truncado: abertas.truncado || recentes.truncado,
+        carregadoEm: Date.now(),
+      };
+    });
+    return base;
   }
 
   if (metodo === "GET" && rota === "/api/tasks") {

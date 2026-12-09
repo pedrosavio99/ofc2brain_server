@@ -22,9 +22,6 @@
 /* Chips de liga/desliga (concluidas, subtarefas): mesma pastilha, com check. */
 .chip .marca { width: 15px; height: 15px; flex: none; opacity: .9; }
 
-/* Minhas | Equipe fica logo acima do agrupamento, com respiro entre os dois. */
-.tr-seg-quem { margin-bottom: 10px; }
-.tr-seg-quem[hidden] { display: none; }
 .tr-comentarios { display: grid; gap: 10px; }
 .tr-coment { background: var(--superficie-2); border-radius: 12px; padding: 10px 12px; }
 .tr-coment-cab { font-size: 12px; color: var(--texto-3); margin: 0 0 4px; }
@@ -124,11 +121,8 @@
 .tr-aviso strong { font-size: 16px; }
 .tr-aviso p { margin: 0; font-size: 14px; color: var(--texto-2); }
 
-/* Chips de status: todos nascem visiveis e clicar APAGA. Nao uso .ativo aqui porque
-   viraria uma parede de azul; o que precisa saltar aos olhos e o que ficou de fora. */
+/* Chips de status: escolher MOSTRA so aquele status (pode marcar varios). */
 .tr-chip-status .ponto { opacity: 1; }
-.tr-chip-status.apagado { opacity: .42; text-decoration: line-through; }
-.tr-chip-status.apagado .ponto { filter: grayscale(1); }
 .tr-ocultas { text-transform: none; letter-spacing: 0; font-weight: 600;
   opacity: .75; margin-left: 7px; }
 
@@ -177,3 +171,141 @@
   }
 }
 
+
+
+/* ============================================================
+   Vistas: Minhas | Equipe | Projetos
+   ============================================================ */
+.tr-vistas { margin-bottom: 14px; }
+.tr-vistas button { height: 36px; font-size: 15px; }
+.busca[hidden] { display: none; }
+#filtros { margin-bottom: 4px; }
+.tr-dica { text-align: center; font-size: 14px; color: var(--texto-3); margin: 18px 0 4px; }
+
+/* ---- numeros (prazo, equipe): quatro lado a lado, baixinhos ---- */
+.tr-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 0 0 12px; }
+.tr-tile { background: var(--superficie); border-radius: 14px; box-shadow: var(--sombra);
+  padding: 8px 12px 9px; text-align: left; display: grid; gap: 0; border: 2px solid transparent; min-width: 0;
+  transition: border-color .15s ease, transform .06s ease; }
+button.tr-tile:active { transform: scale(.97); }
+.tr-tile b { font-size: 24px; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.tr-tile span { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--texto-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-tile.perigo b { color: var(--perigo); }
+.tr-tile.alerta b { color: var(--alerta); }
+.tr-tile.ok b { color: var(--sucesso); }
+.tr-tile.ativo { border-color: var(--acento); }
+
+/* rotulo dentro da faixa de chips */
+.tr-linha .chips { padding-bottom: 8px; align-items: center; }
+.tr-linha::after { bottom: 8px; }
+.tr-rot-inline { flex: none; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--texto-3); margin-right: 3px; }
+@media (min-width: 900px) {
+  .tr-linha .chips { flex-wrap: wrap; overflow: visible; }
+  .tr-linha::after { display: none; }
+}
+
+/* ---- linha de controles: agrupar, quadro/lista, copiar ---- */
+.tr-ctrl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 16px; }
+.tr-espaco { flex: 1 1 0; }
+.tr-ctrl .chip { height: 34px; }
+.tr-agrupar { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700;
+  letter-spacing: .05em; text-transform: uppercase; color: var(--texto-3); }
+.tr-agrupar .campo { height: 34px; width: auto; padding: 0 28px 0 11px; font-size: 14px; font-weight: 600;
+  letter-spacing: 0; text-transform: none; color: var(--texto); }
+.tr-alt { display: inline-flex; background: var(--superficie-2); border-radius: 10px; padding: 2px; }
+.tr-alt button { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: var(--texto-2); }
+.tr-alt button.ativo { background: var(--superficie); color: var(--texto); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.tr-copiar-lista { height: 34px; font-size: 14px; padding: 0 14px; }
+
+/* ---- botao que abre a gaveta de projetos ---- */
+.tr-proj-botao { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left;
+  background: var(--superficie); border-radius: var(--r-card); box-shadow: var(--sombra);
+  padding: 12px 14px; margin: 0 0 14px; border: 1.5px solid var(--separador); }
+.tr-proj-botao > svg { width: 24px; height: 24px; color: var(--acento); flex: none; }
+.tr-proj-txt { display: grid; min-width: 0; flex: 1; }
+.tr-proj-txt small { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--texto-3); }
+.tr-proj-txt strong { font-size: 17px; font-weight: 700; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-proj-txt em { font-style: normal; font-size: 13px; color: var(--texto-2); }
+.tr-proj-trocar { font-size: 14px; font-weight: 600; color: var(--acento); background: var(--acento-eco);
+  padding: 6px 12px; border-radius: var(--r-pill); flex: none; }
+
+/* ---- gaveta lateral ---- */
+.tr-gaveta { position: fixed; top: 0; bottom: 0; left: 0; z-index: 50; width: min(390px, 92vw);
+  background: var(--fundo); box-shadow: 8px 0 40px rgba(0,0,0,.25);
+  display: flex; flex-direction: column; transform: translateX(-104%); visibility: hidden;
+  transition: transform .3s cubic-bezier(.32,.72,0,1), visibility 0s linear .3s; padding-top: env(safe-area-inset-top); }
+.tr-gaveta.aberta { transform: none; visibility: visible; transition: transform .3s cubic-bezier(.32,.72,0,1); }
+.tr-gaveta-cab { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 6px; }
+.tr-gaveta-cab h3 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+.tr-gaveta-busca { margin: 6px 16px 10px; }
+.tr-gaveta-corpo { flex: 1; overflow-y: auto; padding: 0 10px calc(24px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+.tr-gaveta-sec { font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
+  color: var(--texto-3); margin: 16px 8px 6px; }
+.tr-gaveta-aviso { font-size: 14px; color: var(--texto-2); margin: 14px 8px; }
+.tr-proj-item { width: 100%; display: flex; align-items: center; gap: 11px; text-align: left; padding: 10px 10px;
+  border-radius: 12px; transition: background .12s ease; }
+.tr-proj-item:hover { background: var(--superficie-2); }
+.tr-proj-item > svg { width: 20px; height: 20px; color: var(--texto-3); flex: none; }
+.tr-proj-nome { flex: 1; min-width: 0; display: grid; font-size: 15.5px; font-weight: 600; overflow-wrap: anywhere; }
+.tr-proj-nome small { font-size: 12.5px; font-weight: 500; color: var(--texto-3); }
+.tr-proj-item .n { font-size: 12.5px; font-weight: 700; color: var(--acento); background: var(--acento-eco);
+  min-width: 26px; text-align: center; padding: 3px 8px; border-radius: var(--r-pill); font-variant-numeric: tabular-nums; }
+.tr-proj-item.ativo { background: var(--acento-eco); }
+.tr-proj-item.ativo > svg { color: var(--acento); }
+
+/* ---- equipe ---- */
+.tr-pessoas { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-bottom: 8px; }
+.tr-pessoa { text-align: left; display: grid; gap: 11px; padding: 14px; background: var(--superficie);
+  border-radius: var(--r-card); box-shadow: var(--sombra); border: 2px solid transparent;
+  transition: border-color .15s ease, transform .06s ease; }
+.tr-pessoa:active { transform: scale(.985); }
+.tr-pessoa.ativa { border-color: var(--acento); }
+.tr-pessoa.sem { border-style: dashed; border-color: var(--separador); }
+.tr-pessoa.sem.ativa { border-color: var(--acento); }
+.tr-pessoa-topo { display: flex; align-items: center; gap: 11px; }
+.tr-avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  color: #fff; font-size: 14px; font-weight: 700; letter-spacing: .02em; }
+.tr-pessoa-id { display: grid; min-width: 0; flex: 1; }
+.tr-pessoa-id strong { font-size: 16px; font-weight: 700; letter-spacing: -.01em; }
+.tr-pessoa-id small, .tr-pessoa-num small { font-size: 12.5px; color: var(--texto-3); }
+.tr-pessoa-num { display: grid; text-align: right; flex: none; }
+.tr-pessoa-num b { font-size: 26px; font-weight: 700; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.tr-barra-st { display: flex; height: 8px; border-radius: 99px; overflow: hidden; gap: 2px; background: var(--superficie-2); }
+.tr-barra-st i { display: block; min-width: 4px; }
+.tr-legenda { font-size: 12.5px; color: var(--texto-2); margin-top: -4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-pessoa-mini { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12.5px; color: var(--texto-3); font-weight: 600; }
+.tr-pessoa-mini .v { color: var(--perigo); }
+.tr-pessoa-mini .c { color: var(--sucesso); }
+.tr-pessoa-cab { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 22px 0 12px; }
+.tr-pessoa-cab h2 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+.tr-quem { color: var(--texto-2); font-weight: 600; }
+.tr-tarefa.concluida .tr-titulo { text-decoration: line-through; color: var(--texto-3); }
+
+/* ---- quadro (colunas por grupo) ---- */
+.tr-grupos.tr-modo-quadro { display: flex; gap: 14px; align-items: flex-start; overflow-x: auto;
+  margin: 0 -16px; padding: 0 16px 16px; scroll-snap-type: x proximity; }
+.tr-grupos.tr-modo-quadro .tr-grupo { flex: 0 0 min(330px, 84vw); margin: 0; scroll-snap-align: start;
+  background: var(--superficie-2); border-radius: var(--r-card); padding: 4px 10px 12px; }
+.tr-grupos.tr-modo-quadro .tr-grupo-rot { margin: 12px 4px 10px; }
+.tr-grupos.tr-modo-quadro .lista { display: grid; gap: 10px; grid-template-columns: 1fr; }
+.tr-grupos.tr-modo-quadro .tr-tarefa { background: var(--superficie); }
+
+@media (min-width: 900px) {
+  .tb-envolucro .tr-grupos.tr-modo-quadro { margin: 0; padding: 0 0 16px; }
+  .tb-envolucro .tr-grupos.tr-modo-quadro .tr-grupo .lista { grid-template-columns: 1fr; }
+  }
+@media (max-width: 520px) {
+  .tr-espaco { flex-basis: 100%; height: 0; }
+  .tr-copiar-lista { margin-left: auto; }
+}
+.toast:not(.visivel) { opacity: 0; }
+.tr-pessoa-cab { scroll-margin-top: 76px; }
+.tr-pessoa-id strong { white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 520px) {
+  .tr-tiles { gap: 6px; }
+  .tr-tile { padding: 8px 9px 9px; border-radius: 12px; }
+  .tr-tile span { font-size: 9.5px; letter-spacing: 0; }
+}
