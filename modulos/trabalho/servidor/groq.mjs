@@ -202,7 +202,7 @@ const ROTULO_PRAZO = {
 const PESO_PRIORIDADE = { urgent: 0, high: 1, normal: 2, low: 3 };
 const PESO_PRAZO = { vencida: 0, hoje: 1, semana: 2, depois: 3, "sem-prazo": 4 };
 
-function resumirTask(t, indice) {
+function resumirTask(t, indice, maxDescricao = 400) {
   const partes = [
     (indice + 1) + ".",
     "id=" + t.id,
@@ -214,7 +214,7 @@ function resumirTask(t, indice) {
   if (t.priority) partes.push("prioridade=" + t.priority);
   if (t.list) partes.push("lista=" + t.list);
   if (t.tags?.length) partes.push("tags=" + t.tags.join(","));
-  const descricao = String(t.description || "").replace(/\s+/g, " ").trim().slice(0, 400);
+  const descricao = String(t.description || "").replace(/\s+/g, " ").trim().slice(0, maxDescricao);
   if (descricao) partes.push("descricao=" + descricao);
   return partes.join(" | ");
 }
@@ -244,6 +244,14 @@ function heuristica(tasks) {
 export async function ordenarTarefas(tasks) {
   if (!tasks.length) return { fonte: "vazio", modelo: "", resumo: "", ordem: [] };
 
+  // Muitas tasks: a IA ordena as mais urgentes pela heuristica e o resto segue na ordem dela.
+  const todas = tasks;
+  const heurTodas = heuristica(todas);
+  const idsParaIA = new Set(heurTodas.slice(0, MAX_ORDENAR_NO_PROMPT).map((h) => String(h.id)));
+  tasks = todas.filter((t) => idsParaIA.has(String(t.id)));
+  const foraDaIA = heurTodas.filter((h) => !idsParaIA.has(String(h.id)));
+  const descMax = tasks.length > 20 ? 200 : 400;
+
   const prompt =
     "Voce ajuda um desenvolvedor a decidir a ordem de execucao das tarefas dele hoje. " +
     "Abaixo estao as tarefas escolhidas por ele, com prazo, prioridade, status e descricao.\n\n" +
@@ -252,7 +260,7 @@ export async function ordenarTarefas(tasks) {
     "Regras: use todos os ids, uma vez cada, do mais urgente para o menos. " +
     "O motivo deve ser especifico daquela tarefa, curto, no maximo duas linhas, em portugues do Brasil, sem travessoes. " +
     "Considere prazo vencido, dependencia entre tarefas, esforco aparente e o que ja esta em andamento.\n\n" +
-    "TAREFAS:\n" + tasks.map(resumirTask).join("\n");
+    "TAREFAS:\n" + tasks.map((t, i) => resumirTask(t, i, descMax)).join("\n");
 
   try {
     const { json: bruto, fonte, modelo } = await chamarIA(prompt, 2000);
@@ -271,27 +279,31 @@ export async function ordenarTarefas(tasks) {
     // tarefa que a IA esqueceu entra no fim, na ordem da heuristica
     for (const sobra of heuristica(tasks.filter((t) => !usados.has(String(t.id))))) ordem.push(sobra);
 
+    for (const h of foraDaIA) ordem.push(h);
     return { fonte, modelo, resumo: String(bruto.resumo || "").trim(), ordem };
   } catch (err) {
     return {
       fonte: "heuristica",
       modelo: "",
       resumo: "A IA nao respondeu (" + err.message + "). Ordem montada localmente por prazo e prioridade.",
-      ordem: heuristica(tasks),
+      ordem: heurTodas,
     };
   }
 }
 
 /* ========================== daily ========================== */
 
-const MAX_COMENTARIOS_NO_PROMPT = 60;
-const MAX_ABERTAS_NO_PROMPT = 40;
+// Prompt grande deixa o modelo de raciocinio da SenseNova lento (150 tasks: 55s, estoura
+// o orcamento). Medido: ate ~50 itens curtos fica na casa dos 10 a 20s.
+const MAX_ORDENAR_NO_PROMPT = 50;
+const MAX_COMENTARIOS_NO_PROMPT = 40;
+const MAX_ABERTAS_NO_PROMPT = 30;
 const MIN_PROXIMAS = 2;
 const MAX_PROXIMAS = 4;
 
 function resumirComentario(c) {
   const quando = new Date(c.em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-  const texto = String(c.texto || "").replace(/\s+/g, " ").trim().slice(0, 600);
+  const texto = String(c.texto || "").replace(/\s+/g, " ").trim().slice(0, 350);
   return "- [" + quando + "] tarefa \"" + c.taskName + "\"" +
     (c.list ? " (lista " + c.list + ")" : "") +
     (c.status ? " [status " + c.status + "]" : "") + ": " + texto;
@@ -344,7 +356,7 @@ export async function gerarDaily({ horas, comentarios, abertas }) {
     "SEUS COMENTARIOS NAS ULTIMAS " + horas + " HORAS:\n" +
     (comentariosUsados.length ? comentariosUsados.map(resumirComentario).join("\n") : "(nenhum)") +
     "\n\nTAREFAS ABERTAS:\n" +
-    (abertasUsadas.length ? abertasUsadas.map(resumirTask).join("\n") : "(nenhuma)");
+    (abertasUsadas.length ? abertasUsadas.map((t, i) => resumirTask(t, i, 200)).join("\n") : "(nenhuma)");
 
   try {
     const { json: bruto, fonte, modelo } = await chamarIA(prompt, 2500);
