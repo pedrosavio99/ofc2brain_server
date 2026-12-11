@@ -1050,8 +1050,8 @@ function enviarStatus(id, botao) {
 /* O corpo sai numa funcao propria porque o rodape repinta sozinho quando voce troca
    a janela de horas, sem refazer o POST /plano. */
 function corpoPlano(p) {
-  var fonte = p.fonte === "groq"
-    ? "Ordem sugerida pela Groq, modelo " + p.modelo
+  var fonte = (p.fonte === "groq" || p.fonte === "sensenova")
+    ? "Ordem sugerida pela " + (p.fonte === "groq" ? "Groq" : "SenseNova (reserva)") + ", modelo " + p.modelo
     : "Ordem montada localmente, sem IA";
   var itens = p.tarefas.map(function (t) {
     var titulo = t.url
@@ -1089,7 +1089,7 @@ function gerarPlano() {
   abrirSheet("Ordem de execução",
     '<div class="cartao-insight"><div class="pensando">' +
     '<span class="pontinhos"><i></i><i></i><i></i></span>' +
-    (S.temGroq ? "Perguntando para a Groq…" : "Montando a ordem…") + "</div></div>");
+    (S.temGroq ? "Perguntando para a IA…" : "Montando a ordem…") + "</div></div>");
 
   api("/plano", { method: "POST", body: JSON.stringify({ ids: ids }) })
     .then(function (p) {
@@ -1146,9 +1146,9 @@ function dailyEmTexto(d) {
 }
 
 function corpoDaily(d) {
-  var fonte = d.fonte === "groq"
-    ? "Daily escrita pela Groq, modelo " + d.modelo
-    : "Groq indisponivel, daily montada localmente";
+  var fonte = (d.fonte === "groq" || d.fonte === "sensenova")
+    ? "Daily escrita pela " + (d.fonte === "groq" ? "Groq" : "SenseNova (reserva)") + ", modelo " + d.modelo
+    : "IA indisponivel, daily montada localmente";
 
   var seletor = '<div class="faixa-chips"><div class="chips">' +
     JANELAS.map(function (h) {
@@ -1199,7 +1199,7 @@ function gerarDaily(horas, forcar) {
     '<div class="cartao-insight"><div class="pensando">' +
     '<span class="pontinhos"><i></i><i></i><i></i></span>' +
     "Lendo seus comentarios das ultimas " + horas + "h" +
-    (S.temGroq ? " e perguntando para a Groq" : "") + "\u2026</div></div>");
+    (S.temGroq ? " e perguntando para a IA" : "") + "\u2026</div></div>");
 
   var qs = "?horas=" + horas + (forcar ? "&atualizar=1" : "");
   api("/daily" + qs)
@@ -1228,7 +1228,8 @@ function abrirOpcoes() {
         '<div class="item"><div class="item-txt"><strong>Token do ClickUp</strong>' +
           "<span>" + (h.tokenConfigurado ? "configurado" : "faltando") + "</span></div></div>" +
         '<div class="item"><div class="item-txt"><strong>Groq</strong>' +
-          "<span>" + (h.groq ? esc(h.groqModelo) + " · " + (h.groqChaves || 1) + " chave(s)" : "sem chave, a ordem sai por heurística") + "</span></div></div>" +
+          "<span>" + (h.groq ? esc(h.groqModelo) + " · " + (h.groqChaves || 1) + " chave(s)" : "sem chave") +
+            (h.sensenova ? " · reserva SenseNova, " + (h.sensenovaChaves || 1) + " chave(s)" : "") + "</span></div></div>" +
         '<div class="item"><div class="item-txt"><strong>Escrita</strong>' +
           "<span>" + (h.somenteLeitura ? "somente leitura" : "comentário e status liberados") + "</span></div></div>" +
         '<div class="item"><div class="item-txt"><strong>Onde roda</strong>' +
@@ -1249,7 +1250,7 @@ function abrirOpcoes() {
 function aplicarMeta(d) {
   if (d.usuario) S.usuario = d.usuario;
   if (d.somenteLeitura != null) S.somenteLeitura = d.somenteLeitura;
-  if ("groq" in d) S.temGroq = Boolean(d.groq);
+  if ("groq" in d) S.temGroq = Boolean(d.groq) || Boolean(d.sensenova);
   S.carregadoEm = d.carregadoEm || Date.now();
   S.doCache = Boolean(d.cache);
   S.truncado = Boolean(d.truncado);

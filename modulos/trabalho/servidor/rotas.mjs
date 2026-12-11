@@ -16,6 +16,7 @@ import {
   coletarMeusComentarios, MAX_TASKS_DAILY,
 } from "./clickup.mjs";
 import { ordenarTarefas, gerarDaily, temGroq, quantasChaves, groq } from "./groq.mjs";
+import { quantasChavesSensenova, modelosSensenova } from "./sensenova.mjs";
 
 export { ErroHttp };
 
@@ -173,6 +174,7 @@ async function listar(url) {
     truncado: Boolean(base.truncado),
     somenteLeitura: cfg.somenteLeitura,
     groq: temGroq(),
+    sensenova: true,
     carregadoEm: base.carregadoEm,
     cache: base.cache,
     tasks,
@@ -195,6 +197,9 @@ export async function rotear(req, url) {
       groq: temGroq(),
       groqModelo: temGroq() ? groq.modelo : "",
       groqChaves: quantasChaves(),
+      sensenova: true,
+      sensenovaModelos: modelosSensenova(),
+      sensenovaChaves: quantasChavesSensenova(),
       dailyTtlMs: DAILY_TTL_MS,
       versao: 2,
     };

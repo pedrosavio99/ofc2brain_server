@@ -16,11 +16,17 @@
  * tem que continuar zipavel sozinho. O custo e uma requisicao perdida quando o
  * app principal acabou de estourar a chave que o modulo tenta primeiro.
  *
+ * Reserva: se a Groq falhar por qualquer motivo (limite, contexto grande demais,
+ * erro de API, timeout, chave ausente), a mesma pergunta vai para a SenseNova
+ * (ver sensenova.mjs). So se as duas falharem cai na heuristica local.
+ *
  * Env:
  *   GROQ_API_KEYS ou GROQ_API_KEY   uma ou varias, separadas por virgula
  *   GROQ_MODEL_TRABALHO, GROQ_MODEL, GROQ_CHAT_MODEL   cascata do modelo
  *   GROQ_TIMEOUT_MS                 teto por tentativa, padrao 45s
  */
+import { chamarSensenova } from "./sensenova.mjs";
+
 const BASE = process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1";
 
 const descanso = new Map();   // "chave|modelo" -> quando libera
@@ -78,9 +84,9 @@ function extrairJson(texto) {
   }
 }
 
-async function umaChamada(chave, modelo, prompt, maxTokens) {
+async function umaChamada(chave, modelo, prompt, maxTokens, limiteMs = Infinity) {
   const controlador = new AbortController();
-  const relogio = setTimeout(() => controlador.abort(), groq.timeoutMs);
+  const relogio = setTimeout(() => controlador.abort(), Math.min(groq.timeoutMs, limiteMs));
   try {
     const res = await fetch(BASE + "/chat/completions", {
       method: "POST",
@@ -120,7 +126,7 @@ async function umaChamada(chave, modelo, prompt, maxTokens) {
  * Nao dorme esperando liberar: quem chama aqui tem heuristica de reserva, e
  * segurar a requisicao por minutos e pior do que entregar a ordem local.
  */
-async function chamarGroq(prompt, maxTokens = 2000) {
+async function chamarGroq(prompt, maxTokens = 2000, prazoFinal = Infinity) {
   const chaves = listaChaves();
   if (!chaves.length) throw new Error("nenhuma chave da Groq configurada");
   const modelo = groq.modelo;
@@ -131,8 +137,10 @@ async function chamarGroq(prompt, maxTokens = 2000) {
     const chave = chaves[idx];
     if (invalidas.has(chave)) continue;
     if (emDescanso(chave, modelo)) continue;
+    const sobra = prazoFinal - Date.now();
+    if (sobra < 2000) break;  // sem tempo: a SenseNova assume
     try {
-      const r = await umaChamada(chave, modelo, prompt, maxTokens);
+      const r = await umaChamada(chave, modelo, prompt, maxTokens, sobra);
       ponteiro = idx + 1;
       return r;
     } catch (err) {
@@ -152,6 +160,36 @@ async function chamarGroq(prompt, maxTokens = 2000) {
     }
   }
   throw ultimoErro || new Error("todas as chaves da Groq estao no limite");
+}
+
+// maxDuration da Vercel e 60s (vercel.json). A Groq responde em segundos quando
+// responde; passou disso, o que sobra do orcamento e da SenseNova.
+const ORCAMENTO_TOTAL_MS = 55000;
+const GROQ_PRAZO_MS = 15000;
+
+/**
+ * Groq primeiro, SenseNova de reserva. Devolve de quem veio a resposta para o
+ * front mostrar a fonte certa.
+ * @returns {Promise<{json:object, fonte:"groq"|"sensenova", modelo:string}>}
+ */
+async function chamarIA(prompt, maxTokens) {
+  const inicio = Date.now();
+  let erroGroq = null;
+  if (temGroq()) {
+    try {
+      const json = await chamarGroq(prompt, maxTokens, inicio + GROQ_PRAZO_MS);
+      return { json, fonte: "groq", modelo: groq.modelo };
+    } catch (err) {
+      erroGroq = err;
+      console.warn("[trabalho] Groq falhou (" + err.message + "). Indo para a SenseNova.");
+    }
+  }
+  try {
+    const r = await chamarSensenova(prompt, maxTokens, ORCAMENTO_TOTAL_MS - (Date.now() - inicio));
+    return { json: r.json, fonte: "sensenova", modelo: r.modelo };
+  } catch (err) {
+    throw new Error((erroGroq ? "Groq: " + erroGroq.message + "; " : "") + "SenseNova: " + err.message);
+  }
 }
 
 /* ===================== ordem de execucao ===================== */
@@ -206,15 +244,6 @@ function heuristica(tasks) {
 export async function ordenarTarefas(tasks) {
   if (!tasks.length) return { fonte: "vazio", modelo: "", resumo: "", ordem: [] };
 
-  if (!temGroq()) {
-    return {
-      fonte: "heuristica",
-      modelo: "",
-      resumo: "Ordem montada localmente por prazo e prioridade. Configure GROQ_API_KEY para a ordem explicada pela IA.",
-      ordem: heuristica(tasks),
-    };
-  }
-
   const prompt =
     "Voce ajuda um desenvolvedor a decidir a ordem de execucao das tarefas dele hoje. " +
     "Abaixo estao as tarefas escolhidas por ele, com prazo, prioridade, status e descricao.\n\n" +
@@ -226,7 +255,7 @@ export async function ordenarTarefas(tasks) {
     "TAREFAS:\n" + tasks.map(resumirTask).join("\n");
 
   try {
-    const bruto = await chamarGroq(prompt, 2000);
+    const { json: bruto, fonte, modelo } = await chamarIA(prompt, 2000);
     if (!Array.isArray(bruto.ordem)) throw new Error("resposta sem a lista ordem");
 
     const porId = new Map(tasks.map((t) => [String(t.id), t]));
@@ -242,12 +271,12 @@ export async function ordenarTarefas(tasks) {
     // tarefa que a IA esqueceu entra no fim, na ordem da heuristica
     for (const sobra of heuristica(tasks.filter((t) => !usados.has(String(t.id))))) ordem.push(sobra);
 
-    return { fonte: "groq", modelo: groq.modelo, resumo: String(bruto.resumo || "").trim(), ordem };
+    return { fonte, modelo, resumo: String(bruto.resumo || "").trim(), ordem };
   } catch (err) {
     return {
       fonte: "heuristica",
-      modelo: groq.modelo,
-      resumo: "A Groq nao respondeu (" + err.message + "). Ordem montada localmente por prazo e prioridade.",
+      modelo: "",
+      resumo: "A IA nao respondeu (" + err.message + "). Ordem montada localmente por prazo e prioridade.",
       ordem: heuristica(tasks),
     };
   }
@@ -300,10 +329,6 @@ export async function gerarDaily({ horas, comentarios, abertas }) {
     .sort((a, b) => (PESO_PRAZO[a.prazo] ?? 9) - (PESO_PRAZO[b.prazo] ?? 9))
     .slice(0, MAX_ABERTAS_NO_PROMPT);
 
-  if (!temGroq()) {
-    return { fonte: "heuristica", modelo: "", ...dailyLocal(comentariosUsados, abertasUsadas, horas) };
-  }
-
   const prompt =
     "Voce escreve a daily de um desenvolvedor. Ele vai colar o resultado no time.\n\n" +
     "Devolva SOMENTE um JSON valido, sem texto antes ou depois, neste formato:\n" +
@@ -322,7 +347,7 @@ export async function gerarDaily({ horas, comentarios, abertas }) {
     (abertasUsadas.length ? abertasUsadas.map(resumirTask).join("\n") : "(nenhuma)");
 
   try {
-    const bruto = await chamarGroq(prompt, 2500);
+    const { json: bruto, fonte, modelo } = await chamarIA(prompt, 2500);
     const porId = new Map(abertasUsadas.map((t) => [String(t.id), t]));
 
     const proximas = [];
@@ -346,8 +371,8 @@ export async function gerarDaily({ horas, comentarios, abertas }) {
     })).filter((f) => f.pontos.length);
 
     return {
-      fonte: "groq",
-      modelo: groq.modelo,
+      fonte,
+      modelo,
       resumo: String(bruto.resumo || "").trim(),
       feito,
       proximas,
@@ -356,9 +381,9 @@ export async function gerarDaily({ horas, comentarios, abertas }) {
     const local = dailyLocal(comentariosUsados, abertasUsadas, horas);
     return {
       fonte: "heuristica",
-      modelo: groq.modelo,
+      modelo: "",
       ...local,
-      resumo: "A Groq nao respondeu (" + err.message + "). " + local.resumo,
+      resumo: "A IA nao respondeu (" + err.message + "). " + local.resumo,
     };
   }
 }
