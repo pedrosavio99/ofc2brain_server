@@ -16,7 +16,9 @@
 import { salvarAlma, lerAlma, destilar, precisaDestilar, TURNOS_ENTRE_DESTILACOES } from "./alma.mjs";
 import * as banco from "./banco.mjs";
 import { checarBanco as banco_checar, ErroHttp } from "./banco.mjs";
-import { chatJSONDetalhado } from "../../../src/groqClient.js";
+import { chatJSONDetalhado, listaChaves as listaChavesGroq } from "../../../src/groqClient.js";
+import { listaChaves as listaChavesGemini } from "../../../src/geminiClient.js";
+import { estadoSensenova } from "../../../src/sensenovaClient.js";
 import { gerarEmbeddings } from "../../../src/embeddings.js";
 import { prepararTurno, planoCompacto } from "./turno.mjs";
 import { ehSensivel } from "./modos.mjs";
@@ -79,7 +81,14 @@ export async function rotear(req, url) {
      motivo real. */
   if (req.method === "GET" && rota === "/health") {
     const b = await banco_checar();
-    return { status: b.ok ? "ok" : "degradado", modulo: "conversa", banco: b, memorias: memoriaDisponivel() };
+    /* So contagens e estado, nunca a chave. Responde "quem vai responder se o
+       Gemini e a Groq acabarem a cota?" sem abrir o painel de ninguem. */
+    const llm = {
+      gemini: { chaves: listaChavesGemini().length },
+      groq: { chaves: listaChavesGroq().length },
+      sensenova: estadoSensenova(),
+    };
+    return { status: b.ok ? "ok" : "degradado", modulo: "conversa", banco: b, memorias: memoriaDisponivel(), llm };
   }
 
   // ---- as ferramentas que o cerebro pode consultar (mesma lista do MCP) ----
@@ -185,10 +194,19 @@ export async function rotear(req, url) {
         ? `Notas dela que se ligam a ISSO:\n${resumos}`
         : "Você não achou nota nenhuma sobre isso. Diga que não achou, não invente outro assunto.");
 
-    const r = await chatJSONDetalhado(SISTEMA_RAPIDA, prompt, {
-      modelo: process.env.GROQ_MODEL_RAPIDA || process.env.GROQ_MODEL_RELINK || process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-120b",
-      temperatura: 0.85, mensagens: historicoRapida, tentativas: 1,
-    });
+    /* So Groq, sem reserva: a SenseNova raciocina por 6 a 13s, o mesmo tempo da
+       resposta de verdade, entao o enchimento de espera chegaria depois dela.
+       Falhou? Sem enchimento: a tela segue so com a espera normal. */
+    let r;
+    try {
+      r = await chatJSONDetalhado(SISTEMA_RAPIDA, prompt, {
+        modelo: process.env.GROQ_MODEL_RAPIDA || process.env.GROQ_MODEL_RELINK || process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-120b",
+        temperatura: 0.85, mensagens: historicoRapida, tentativas: 1,
+      });
+    } catch (e) {
+      console.warn("[conversa] rapida pulada, groq falhou: " + String(e.message).slice(0, 120));
+      return { mensagens: [], meta: { pulada: true, motivo: "groq indisponivel" } };
+    }
     const mensagens = (Array.isArray(r.dados && r.dados.mensagens) ? r.dados.mensagens : [])
       .map((m) => String(m || "").trim()).filter(Boolean).slice(0, 3)
       .map((m) => (m.length > 200 ? m.slice(0, 197) + "..." : m));
@@ -258,6 +276,7 @@ export async function rotear(req, url) {
         seguir: r.seguir || [],
         // qual modelo respondeu: e a unica forma de saber se caiu pra reserva
         provedor: r.meta && r.meta.provedor, modelo: r.meta && r.meta.modelo, pensando: r.meta && r.meta.pensando,
+        reserva: Boolean(r.meta && r.meta.reserva), falhas_antes: (r.meta && r.meta.falhas_antes) || [],
       },
     });
 

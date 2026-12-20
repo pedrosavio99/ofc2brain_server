@@ -538,3 +538,109 @@ test("cartaoDoRadar: prefere a descoberta que combina com uma nota e nao vaza o 
   assert.equal(r[4].tipo, "radar");
   assert.deepEqual(comCartaoDoRadar(cinco, []), cinco);
 });
+
+/* ------------------------------------------------- reserva SenseNova (LLM) */
+
+import { montarFila, montarMensagens, semRaciocinio } from "../../../src/sensenovaClient.js";
+import { comTeto, jsonComReserva } from "../servidor/llm.mjs";
+import { gerarResposta, resumoDasFalhas } from "../servidor/resposta.mjs";
+
+test("sensenova: fila de JSON mantem o melhor modelo primeiro, chaves em rodizio", () => {
+  const f = montarFila(["a", "b", "c"], ["m1", "m2"], 1, false);
+  assert.deepEqual(f.map((x) => x.modelo + x.chave), ["m1b", "m1c", "m1a", "m2b", "m2c", "m2a"]);
+});
+
+test("sensenova: fila de TEXTO intercala os modelos em chaves diferentes e nao repete dupla", () => {
+  const f = montarFila(["a", "b", "c"], ["flash", "lite"], 0, true);
+  assert.deepEqual(f.slice(0, 2).map((x) => x.modelo), ["flash", "lite"]);
+  assert.notEqual(f[0].chave, f[1].chave);
+  const duplas = f.map((x) => x.modelo + "|" + x.chave);
+  assert.equal(new Set(duplas).size, duplas.length);
+});
+
+test("sensenova: tira raciocinio vazado e monta mensagens com system e historico limpo", () => {
+  assert.equal(semRaciocinio("<think>pensando\nmuito</think>Oi, tudo bem?"), "Oi, tudo bem?");
+  assert.equal(semRaciocinio("resto do raciocinio</think>Resposta"), "Resposta");
+  assert.equal(semRaciocinio("sem nada disso"), "sem nada disso");
+  const m = montarMensagens("SIS", "agora", [{ role: "user", content: "a" }, { role: "assistant", content: "  " }, { role: "x", content: "y" }, null, { role: "assistant", content: "b" }]);
+  assert.deepEqual(m.map((x) => x.role), ["system", "user", "assistant", "user"]);
+  assert.equal(montarMensagens(null, "so", []).length, 1);
+});
+
+test("llm: comTeto rejeita quando estoura e deixa passar quando nao", async () => {
+  await assert.rejects(comTeto(new Promise(() => {}), 30, "x"), /x sem resposta/);
+  assert.equal(await comTeto(Promise.resolve(7), 1000, "x"), 7);
+  assert.equal(await comTeto(Promise.resolve(8), 0, "x"), 8);   // 0 = sem teto
+});
+
+test("limparResposta: raciocinio vazado nao chega na tela", () => {
+  assert.equal(limparResposta("<think>vou pensar</think>Fechou — bora."), "Fechou, bora.");
+});
+
+/* fetch falso: simula a SenseNova sem gastar token. */
+async function comFetchFalso(resposta, fn) {
+  const velhoFetch = globalThis.fetch;
+  const antes = {};
+  for (const k of ["GEMINI_API_KEYS", "GEMINI_API_KEY", "GROQ_API_KEYS", "GROQ_API_KEY", "SENSENOVA_API_KEYS"]) { antes[k] = process.env[k]; delete process.env[k]; }
+  process.env.SENSENOVA_API_KEYS = "k-teste-1,k-teste-2";
+  const chamadas = [];
+  globalThis.fetch = async (url, init) => {
+    chamadas.push({ url: String(url), corpo: JSON.parse(init.body), auth: init.headers.Authorization });
+    return resposta(chamadas.length);
+  };
+  try { return await fn(chamadas); } finally {
+    globalThis.fetch = velhoFetch;
+    for (const [k, v] of Object.entries(antes)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+const ok = (content) => new Response(JSON.stringify({ choices: [{ message: { content, reasoning: "..." }, finish_reason: "stop" }] }), { status: 200 });
+
+test("conversa: sem Gemini e sem Groq a fala sai da SenseNova, em texto livre, com system e historico", async () => {
+  const plano = { ...planoPorHeuristica("oi, tudo bem?"), modo_anterior: null, carga_anterior: 0 };
+  await comFetchFalso(() => ok("Tudo certo por aqui.\n[SEGUIR: Me conta como foi o dia]"), async (chamadas) => {
+    const r = await gerarResposta({ prompt: "PROMPT DO TURNO", historico: [{ role: "user", content: "antes" }], plano });
+    assert.equal(r.texto, "Tudo certo por aqui.");
+    assert.deepEqual(r.seguir, ["Me conta como foi o dia"]);
+    assert.equal(r.meta.provedor, "sensenova");
+    assert.equal(r.meta.reserva, true);
+    assert.deepEqual(r.meta.falhas_antes, ["groq"]);
+    const corpo = chamadas[0].corpo;
+    assert.equal(corpo.response_format, undefined, "texto livre nao manda json_object");
+    assert.equal(corpo.messages[0].role, "system");
+    assert.equal(corpo.messages.at(-1).content, "PROMPT DO TURNO");
+    assert.ok(corpo.messages.some((m) => m.content === "antes"), "o historico vai junto");
+  });
+});
+
+test("conversa: erro da SenseNova mostra a causa de cada provedor, nao so o ultimo", async () => {
+  const plano = { ...planoPorHeuristica("oi"), modo_anterior: null, carga_anterior: 0 };
+  await comFetchFalso(() => new Response("boom", { status: 500 }), async () => {
+    await assert.rejects(gerarResposta({ prompt: "p", historico: [], plano }), (e) => {
+      assert.match(e.message, /Nenhum modelo conseguiu responder/);
+      assert.match(e.message, /groq:/);
+      assert.match(e.message, /sensenova:.*500/);
+      return true;
+    });
+  });
+});
+
+test("llm: JSON da Groq que falha cai na SenseNova com o mesmo formato {dados, meta}", async () => {
+  await comFetchFalso(() => ok('```json\n{"modo":"tecnico"}\n```'), async (chamadas) => {
+    const r = await jsonComReserva("sistema", "prompt", { tentativas: 1, tetoReservaMs: 8000, maxTokensReserva: 200 });
+    assert.deepEqual(r.dados, { modo: "tecnico" });
+    assert.equal(r.meta.provedor, "sensenova");
+    assert.equal(r.meta.reserva, true);
+    assert.deepEqual(chamadas[0].corpo.response_format, { type: "json_object" });
+  });
+});
+
+test("llm: se a SenseNova tambem falha, o erro nomeia os dois lados", async () => {
+  await comFetchFalso(() => new Response("{}", { status: 401 }), async () => {
+    await assert.rejects(jsonComReserva("s", "p", { tentativas: 1, tetoReservaMs: 8000 }), /Groq:.*\| SenseNova:/);
+  });
+});
+
+test("resposta: resumoDasFalhas e uma linha por provedor, sem quebra de linha", () => {
+  const t = resumoDasFalhas([{ provedor: "gemini", erro: new Error("cota\nestourada") }, { provedor: "groq", erro: "texto vazio" }]);
+  assert.equal(t, "gemini: cota estourada | groq: texto vazio");
+});

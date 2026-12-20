@@ -16,7 +16,7 @@
  * A destilacao roda FORA do turno de conversa, na rota /destilar.
  */
 import { createClient } from "@supabase/supabase-js";
-import { chatJSON } from "../../../src/groqClient.js";
+import { jsonComReserva } from "./llm.mjs";
 
 if (typeof globalThis.WebSocket === "undefined") {
   const { default: WS } = await import("ws");
@@ -160,7 +160,7 @@ export async function destilar({ tracos = [], turnos = [] }) {
     (fixados.length ? "Os FIXADOS foram escritos pela propria pessoa. Nao proponha nada que os contradiga.\n\n" : "") +
     `Turnos novos:\n${blocoDosTurnos(turnos)}`;
 
-  const r = await chatJSON(SISTEMA_DESTILAR, prompt, { temperatura: 0.3 });
+  const { dados: r } = await jsonComReserva(SISTEMA_DESTILAR, prompt, { temperatura: 0.3, tetoReservaMs: 30000, maxTokensReserva: 2000 });
 
   const fixadoTexto = new Set(fixados.map((t) => String(t.traco).trim().toLowerCase()));
   const limpos = (Array.isArray(r && r.tracos) ? r.tracos : [])

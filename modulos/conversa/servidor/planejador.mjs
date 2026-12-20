@@ -17,12 +17,14 @@
  * pro modelo: risco de vida (regra fixa em modos.mjs) e janela de data
  * (tempo.mjs), porque modelo pequeno erra conta de calendario.
  */
-import { chatJSONDetalhado } from "../../../src/groqClient.js";
+import { jsonComReserva } from "./llm.mjs";
 import { janelaDoTexto } from "./tempo.mjs";
 import { MODOS, MODO_PADRAO, modoValido, resolverModo, resolverTamanho, detectarCrise } from "./modos.mjs";
 import { NOMES_FERRAMENTAS, SEMPRE, descreverParaPlanejador, sanearArgs } from "./ferramentas-spec.mjs";
 
 const TETO_PLANEJADOR_MS = Number(process.env.TETO_PLANEJADOR_MS) || 7000;
+// Se a Groq falhar, a SenseNova (raciocina antes: 6 a 13s) ainda compensa: plano ruim estraga o turno todo.
+const TETO_PLANEJADOR_RESERVA_MS = Number(process.env.TETO_PLANEJADOR_RESERVA_MS) || 13000;
 const MAX_FERRAMENTAS = 5;
 
 /* ----------------------------------------------------------- heuristica */
@@ -276,21 +278,21 @@ export async function planejar({ texto, historico = [], agora = new Date() }) {
       `Conversa até aqui (mais recente por último):\n${resumirHistorico(historico)}\n\n` +
       `Mensagem nova da pessoa:\n"""\n${String(texto || "").slice(0, 1500)}\n"""`;
 
-    const chamada = chatJSONDetalhado(SISTEMA_PLANO, prompt, {
+    /* Teto de tempo: isto roda antes de TUDO. Groq tem TETO_PLANEJADOR_MS; se
+       falhar, a SenseNova tem mais um teto proprio. Se as duas falharem, heuristica. */
+    const r = await jsonComReserva(SISTEMA_PLANO, prompt, {
       modelo: process.env.GROQ_MODEL_PLANEJADOR || process.env.GROQ_MODEL_RAPIDA || process.env.GROQ_MODEL_RELINK || process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-120b",
       temperatura: 0.1,
       raciocinio: "low",
       tentativas: 1,
+      tetoGroqMs: TETO_PLANEJADOR_MS,
+      tetoReservaMs: TETO_PLANEJADOR_RESERVA_MS,
+      maxTokensReserva: 900,
     });
-    /* Teto de tempo: isto roda antes de TUDO. Se nao vier rapido, nao vem. */
-    const r = await Promise.race([
-      chamada,
-      new Promise((_, rej) => setTimeout(() => rej(new Error(`planejador sem resposta em ${TETO_PLANEJADOR_MS / 1000}s`)), TETO_PLANEJADOR_MS)),
-    ]);
     return {
       ...sanearPlano(r && r.dados, ctx),
       modo_anterior: anterior.modo, carga_anterior: anterior.carga,
-      planejador: { provedor: "groq", modelo: r && r.meta && r.meta.modelo },
+      planejador: { provedor: (r.meta && r.meta.provedor) || "groq", modelo: r.meta && r.meta.modelo, reserva: Boolean(r.meta && r.meta.reserva) },
     };
   } catch (e) {
     const h = sanearPlano(planoPorHeuristica(texto), ctx);

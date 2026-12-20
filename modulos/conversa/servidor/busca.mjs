@@ -19,11 +19,12 @@
  */
 import * as db from "../../../src/db.js";
 import { chamarRpc } from "./banco.mjs";
-import { chatJSONDetalhado } from "../../../src/groqClient.js";
+import { jsonComReserva } from "./llm.mjs";
 
 const K_BUSCA = 30;
 const MAX_PARA_RERANK = 20;
 const TETO_RERANK_MS = Number(process.env.TETO_RERANK_MS) || 6000;
+const TETO_RERANK_RESERVA_MS = Number(process.env.TETO_RERANK_RESERVA_MS) || 11000;
 const RRF_K = 60;
 
 /* Piso absoluto e folga do corte RELATIVO. So valem quando nao ha reranking.
@@ -168,16 +169,13 @@ async function rerankear(pergunta, cands) {
   const linhas = cands.map((n, i) =>
     `[${i + 1}] (${String(n.criado_em || "").slice(0, 10)}, ${n.area || "sem área"}) ${n.resumo || ""} — ${String(n.texto_original || "").replace(/\s+/g, " ").slice(0, 220)}`
   ).join("\n");
-  const chamada = chatJSONDetalhado(SISTEMA_RERANK,
+  const r = await jsonComReserva(SISTEMA_RERANK,
     `Pergunta da pessoa:\n"""\n${pergunta.slice(0, 500)}\n"""\n\nNotas candidatas:\n${linhas}`,
     {
       modelo: process.env.GROQ_MODEL_RERANK || process.env.GROQ_MODEL_PLANEJADOR || process.env.GROQ_MODEL_RAPIDA || process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-120b",
       temperatura: 0, raciocinio: "low", tentativas: 1,
+      tetoGroqMs: TETO_RERANK_MS, tetoReservaMs: TETO_RERANK_RESERVA_MS, maxTokensReserva: 1200,
     });
-  const r = await Promise.race([
-    chamada,
-    new Promise((_, rej) => setTimeout(() => rej(new Error("rerank demorou")), TETO_RERANK_MS)),
-  ]);
   return lerRerank(r && r.dados, cands.length);
 }
 

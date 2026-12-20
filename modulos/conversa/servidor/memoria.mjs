@@ -24,7 +24,7 @@
  */
 import * as banco from "./banco.mjs";
 import { gerarEmbeddings } from "../../../src/embeddings.js";
-import { chatJSONDetalhado } from "../../../src/groqClient.js";
+import { jsonComReserva } from "./llm.mjs";
 import { montarTsQuery, fundirConsultas, separarSemRerank } from "./busca.mjs";
 
 export const CATEGORIAS = ["pessoa", "relacao", "trabalho", "projeto", "rotina", "preferencia", "decisao", "objetivo", "saude", "evento", "outro"];
@@ -208,9 +208,9 @@ export async function memorizar({ textoPessoa, contexto = [], conversaId = null,
 
   // 1. extrair
   const antes = contexto.length ? `Mensagens anteriores dela (só pra entender referências):\n${contexto.map((t) => "- " + String(t).slice(0, 240)).join("\n")}\n\n` : "";
-  const ex = await chatJSONDetalhado(SISTEMA_EXTRAIR,
+  const ex = await jsonComReserva(SISTEMA_EXTRAIR,
     `Hoje: ${hoje}\n\n${antes}Mensagem dela:\n"""\n${String(textoPessoa || "").slice(0, 2000)}\n"""`,
-    { modelo, temperatura: 0.1, raciocinio: "low", tentativas: 1 });
+    { modelo, temperatura: 0.1, raciocinio: "low", tentativas: 1, tetoReservaMs: 16000, maxTokensReserva: 1200 });
   const candidatos = sanearCandidatos(ex.dados, hoje);
   if (!candidatos.length) return { ...zero, motivo: "nada durável" };
 
@@ -248,7 +248,7 @@ export async function memorizar({ textoPessoa, contexto = [], conversaId = null,
       `FATO NOVO ${n + 1}: ${g.cand.fato}\nMemórias parecidas:\n` +
       (g.vizinhas.length ? g.vizinhas.map((v) => `  - id=${v.id}${v.fixado ? " (FIXADA)" : ""}: ${v.fato}`).join("\n") : "  (nenhuma)")
     ).join("\n\n");
-    const d = await chatJSONDetalhado(SISTEMA_DECIDIR, prompt, { modelo, temperatura: 0, raciocinio: "low", tentativas: 1 });
+    const d = await jsonComReserva(SISTEMA_DECIDIR, prompt, { modelo, temperatura: 0, raciocinio: "low", tentativas: 1, tetoReservaMs: 16000, maxTokensReserva: 1200 });
     ops = sanearDecisoes(d.dados, pendentes);
   }
 

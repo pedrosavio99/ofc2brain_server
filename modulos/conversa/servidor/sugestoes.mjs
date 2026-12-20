@@ -27,7 +27,7 @@
  * uma chamada ao modelo a cada vez.
  */
 import * as db from "../../../src/db.js";
-import { chatJSONDetalhado } from "../../../src/groqClient.js";
+import { jsonComReserva } from "./llm.mjs";
 import * as clickup from "../../trabalho/servidor/clickup.mjs";
 import * as banco from "./banco.mjs";
 import { memoriasBase } from "./memoria.mjs";
@@ -38,6 +38,7 @@ import { listarDescobertas } from "../../trendradar/servidor/radar-banco.mjs";
 const DIA_MS = 86400000;
 const TTL_MS = 40 * 60000;
 const TETO_MS = Number(process.env.TETO_SUGESTOES_MS) || 12000;
+const TETO_RESERVA_MS = Number(process.env.TETO_SUGESTOES_RESERVA_MS) || 20000;
 const TIPOS = ["retomar", "conexao", "lembrar", "agora", "curiosidade"];
 const MAX_POR_TIPO = 2;
 const MAX_CARTOES = 5;
@@ -228,14 +229,11 @@ export async function gerarSugestoes({ agora = new Date(), forcar = false } = {}
       let cartoes = [];
       try {
         const { texto } = montarDigest({ agora, ...material });
-        const chamada = chatJSONDetalhado(SISTEMA, texto, {
+        const r = await jsonComReserva(SISTEMA, texto, {
           modelo: process.env.GROQ_MODEL_SUGESTOES || process.env.GROQ_MODEL_PLANEJADOR || process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-120b",
           temperatura: 0.8, raciocinio: "medium", tentativas: 1, maxTokens: 2500,
+          tetoGroqMs: TETO_MS, tetoReservaMs: TETO_RESERVA_MS,
         });
-        const r = await Promise.race([
-          chamada,
-          new Promise((_, rej) => setTimeout(() => rej(new Error(`sem resposta em ${TETO_MS / 1000}s`)), TETO_MS)),
-        ]);
         cartoes = sanearCartoes(r && r.dados);
       } catch (e) {
         console.warn("[sugestoes] modelo falhou, usando heuristica: " + e.message);
