@@ -257,7 +257,7 @@ export async function rotear(req, url) {
       plano, texto: turnoPessoa.texto,
       perguntasSeguidas: perguntasSeguidas(passados),
     });
-    const r = await gerarResposta({ prompt, historico: historicoParaMensagens(passados), plano });
+    const r = await gerarResposta({ prompt, historico: historicoParaMensagens(passados), plano, semEvidencia: !String(meta.evidencia || "").trim() });
 
     const { turno } = await banco.inserirTurno({
       conversaId,
@@ -276,7 +276,7 @@ export async function rotear(req, url) {
         seguir: r.seguir || [],
         // qual modelo respondeu: e a unica forma de saber se caiu pra reserva
         provedor: r.meta && r.meta.provedor, modelo: r.meta && r.meta.modelo, pensando: r.meta && r.meta.pensando,
-        reserva: Boolean(r.meta && r.meta.reserva), falhas_antes: (r.meta && r.meta.falhas_antes) || [],
+        reserva: Boolean(r.meta && r.meta.reserva), falhas_antes: (r.meta && r.meta.falhas_antes) || [], erros_antes: (r.meta && r.meta.erros_antes) || [],
       },
     });
 

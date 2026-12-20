@@ -182,6 +182,16 @@ export function aplicarRegrasFixas(plano, { texto, agora = new Date() } = {}) {
     }
   }
 
+  /* 2b. NOTAS sempre. O planejador (modelo) ja deixou a mensagem "Ta eae quero terminar com
+     pantera oq vc acha" so com buscar_memoria: 0 caracteres de evidencia, e o modelo respondeu
+     de cabeca, inventando notas. buscar_memoria NAO le as notas. Decisao, relacao e papo
+     sobre a vida da pessoa e onde a nota antiga mais vale; so ficam de fora crise e
+     mensagem de ate 3 palavras ("oi", "blz", "valeu"). */
+  const palavras = String(texto || "").trim().split(/\s+/).filter(Boolean).length;
+  if (p.modo !== "crise" && palavras > 3 && !p.ferramentas.some((f) => f.nome === "buscar_notas")) {
+    p.ferramentas.push({ nome: "buscar_notas", args: {} });
+  }
+
   // 3. memoria sempre (e a unica ferramenta que sobra em crise)
   for (const nome of SEMPRE) {
     if (!p.ferramentas.some((f) => f.nome === nome)) p.ferramentas.push({ nome, args: {} });
@@ -213,13 +223,13 @@ FERRAMENTAS que o sistema pode consultar (escolha só as que MUDAM a resposta):
 ${descreverParaPlanejador()}
 
 Como escolher ferramentas:
-- Papo e desabafo quase nunca precisam de dado: buscar_memoria (e no máximo buscar_notas) bastam.
+- buscar_notas em TODA mensagem que fale de pessoa, relação, decisão, projeto, situação ou sentimento (é onde está o que a pessoa já viveu e pensou). Só dispense em cumprimento seco.
 - Só consulte treino, refeição, peso, tarefas ou metas se a pessoa tocou nesse assunto ou pediu balanço geral. Ter o dado não é motivo pra usar o dado.
 - "Como estou indo?" e balanços: analise + ver_treinos + ver_refeicoes + ver_tarefas + notas_por_periodo.
 - Máximo ${MAX_FERRAMENTAS} ferramentas. buscar_memoria já roda sempre; não precisa pedir.
 
 "pergunta": reescreva a mensagem de forma AUTOSSUFICIENTE usando a conversa, resolvendo pronomes e elipses ("e ontem?" depois de falar de treino vira "como foi meu treino ontem?"). Se já é autossuficiente, repita.
-"consultas": 1 a 3 buscas curtas pra achar o que a pessoa pode ter anotado, com ângulos diferentes (um termo-chave, uma paráfrase). Nada de pronome solto.
+"consultas": 1 a 3 buscas curtas pra achar o que a pessoa pode ter anotado, com ângulos diferentes (um termo-chave, uma paráfrase). Nada de pronome solto. Nomes próprios e apelidos (ex.: "Pantera") entram EXATAMENTE como a pessoa escreveu, sozinhos numa das consultas: a nota pode usar outro nome pra mesma pessoa, e a busca pelo apelido é o que revela isso.
 "memoravel": true só se a mensagem traz fato durável sobre a vida da pessoa (pessoas, decisões, planos, mudanças, projetos, preferências, saúde). Pergunta, papo e pedido de tarefa: false.
 
 Responda SOMENTE com JSON:

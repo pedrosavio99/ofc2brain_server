@@ -179,6 +179,43 @@ async function rerankear(pergunta, cands) {
   return lerRerank(r && r.dados, cands.length);
 }
 
+/* -------------------------------------------------------------- apelido */
+
+const semAcento = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const RE_APELIDO = /\b(apelido|apelidei|chamo (ela|ele|a|o) de|chamada de|chamado de|conhecid[oa] como|codinome|vulgo|se chama|nome (dela|dele))\b/;
+
+/**
+ * "Pantera" so aparece numa nota que diz "apelido carinhoso que dou a Beatriz e
+ * Pantera"; as notas SOBRE a Beatriz dizem Beatriz. A busca por "Pantera" acha a
+ * nota do apelido e para ai, e a pessoa ve o cerebro "esquecer" tudo dela.
+ *
+ * Aqui: das notas fortes, so as que falam de apelido E tocam num termo da
+ * consulta entregam nomes proprios novos (os capitalizados do resumo que nao
+ * estao na consulta), pra busca fazer um segundo passo. Portao estreito de
+ * proposito: sem ele, "Carlos Souza nasceu em Recife" viraria busca
+ * por Recife, Boa, Viagem... a cada pergunta sobre nome. Pura.
+ * @returns {string[]} ate 2 nomes
+ */
+export function nomesPorApelido(fortes, consultas = [], pergunta = "") {
+  const termos = new Set(
+    semAcento([...consultas, pergunta].join(" ")).split(/[^a-z0-9]+/).filter((w) => w.length >= 3)
+  );
+  const nomes = [];
+  for (const n of Array.isArray(fortes) ? fortes : []) {
+    const resumo = String(n.resumo || "");
+    const corpo = semAcento(resumo + " " + (n.texto_original || ""));
+    if (!RE_APELIDO.test(corpo)) continue;
+    const palavrasDaNota = corpo.split(/[^a-z0-9]+/);
+    if (!palavrasDaNota.some((w) => termos.has(w))) continue;   // a nota nao fala do que foi buscado
+    const caps = resumo.match(/(?<![.!?]\s)(?<!^)\b[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]{2,}\b/g) || [];
+    for (const nome of caps) {
+      const k = semAcento(nome);
+      if (!termos.has(k) && !nomes.some((x) => semAcento(x) === k)) nomes.push(nome);
+    }
+  }
+  return nomes.slice(0, 2);
+}
+
 /* ------------------------------------------------------------ banco */
 
 /* Lembra se o SQL novo existe. Sem isto, cada turno gastaria uma ida ao banco

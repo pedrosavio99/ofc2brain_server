@@ -543,7 +543,8 @@ test("cartaoDoRadar: prefere a descoberta que combina com uma nota e nao vaza o 
 
 import { montarFila, montarMensagens, semRaciocinio } from "../../../src/sensenovaClient.js";
 import { comTeto, jsonComReserva } from "../servidor/llm.mjs";
-import { gerarResposta, resumoDasFalhas } from "../servidor/resposta.mjs";
+import { gerarResposta, resumoDasFalhas, respostaRuim } from "../servidor/resposta.mjs";
+import { nomesPorApelido } from "../servidor/busca.mjs";
 
 test("sensenova: fila de JSON mantem o melhor modelo primeiro, chaves em rodizio", () => {
   const f = montarFila(["a", "b", "c"], ["m1", "m2"], 1, false);
@@ -595,7 +596,7 @@ async function comFetchFalso(resposta, fn) {
 }
 const ok = (content) => new Response(JSON.stringify({ choices: [{ message: { content, reasoning: "..." }, finish_reason: "stop" }] }), { status: 200 });
 
-test("conversa: sem Gemini e sem Groq a fala sai da SenseNova, em texto livre, com system e historico", async () => {
+test("conversa: sem Gemini a fala sai da SenseNova, em texto livre, com system e historico", async () => {
   const plano = { ...planoPorHeuristica("oi, tudo bem?"), modo_anterior: null, carga_anterior: 0 };
   await comFetchFalso(() => ok("Tudo certo por aqui.\n[SEGUIR: Me conta como foi o dia]"), async (chamadas) => {
     const r = await gerarResposta({ prompt: "PROMPT DO TURNO", historico: [{ role: "user", content: "antes" }], plano });
@@ -603,7 +604,8 @@ test("conversa: sem Gemini e sem Groq a fala sai da SenseNova, em texto livre, c
     assert.deepEqual(r.seguir, ["Me conta como foi o dia"]);
     assert.equal(r.meta.provedor, "sensenova");
     assert.equal(r.meta.reserva, true);
-    assert.deepEqual(r.meta.falhas_antes, ["groq"]);
+    assert.deepEqual(r.meta.falhas_antes, [], "a Groq nao e mais tentada antes da SenseNova");
+    assert.equal(chamadas.every((c) => /sensenova/.test(c.url)), true, "nenhuma chamada foi pra Groq");
     const corpo = chamadas[0].corpo;
     assert.equal(corpo.response_format, undefined, "texto livre nao manda json_object");
     assert.equal(corpo.messages[0].role, "system");
@@ -619,6 +621,7 @@ test("conversa: erro da SenseNova mostra a causa de cada provedor, nao so o ulti
       assert.match(e.message, /Nenhum modelo conseguiu responder/);
       assert.match(e.message, /groq:/);
       assert.match(e.message, /sensenova:.*500/);
+      assert.ok(Array.isArray(e.falhas) && e.falhas.length >= 2);
       return true;
     });
   });
@@ -643,4 +646,165 @@ test("llm: se a SenseNova tambem falha, o erro nomeia os dois lados", async () =
 test("resposta: resumoDasFalhas e uma linha por provedor, sem quebra de linha", () => {
   const t = resumoDasFalhas([{ provedor: "gemini", erro: new Error("cota\nestourada") }, { provedor: "groq", erro: "texto vazio" }]);
   assert.equal(t, "gemini: cota estourada | groq: texto vazio");
+});
+
+/* ----------------------------------------- qualidade: o que deu errado de verdade */
+
+const TELEGRAFICA = [
+  "Quero lembrar que na nota de 25/08 você anotou que ela fica em silêncio",
+  "Quero sugerir que a abertura seja curta",
+  "Quero concluir que o melhor caminho é conversar",
+  "FIM",
+].join("\n");
+
+test("respostaRuim: pega a lista 'Quero...' da Groq, o FIM e nota citada sem evidencia", () => {
+  assert.match(respostaRuim(TELEGRAFICA), /telegr/);
+  assert.match(respostaRuim("Faz sentido.\nTerminei por aqui. FIM"), /FIM/);
+  assert.match(respostaRuim("Na nota de 12 de setembro você descreveu a Pantera distante.", { semEvidencia: true }), /não foi consultada/);
+  assert.match(respostaRuim("Você anotou em 25/08 que ela some quando briga.", { semEvidencia: true }), /não foi consultada/);
+  assert.equal(respostaRuim(""), "texto vazio");
+});
+
+test("respostaRuim: resposta humana e citacao COM evidencia passam", () => {
+  assert.equal(respostaRuim("Na nota de 25 de agosto você escreveu que ela para de falar quando se estressa. Eu abriria leve."), null);
+  assert.equal(respostaRuim("Quero muito te ajudar a ver isso com calma. O ponto é outro: ela precisa de tempo."), null);
+  assert.equal(respostaRuim("Vale conversar antes de decidir. Sem notas minhas sobre isso, vou pelo que você me contou hoje.", { semEvidencia: true }), null);
+});
+
+test("prompt: sem evidencia o modelo e proibido de citar nota; com evidencia o aviso some", () => {
+  const plano = { ...planoPorHeuristica("quero terminar com ela, o que você acha?"), modo: "pensar_junto", modo_anterior: null, carga_anterior: 0 };
+  const sem = montarPromptTurno({ plano, texto: "quero terminar", evidencia: "" });
+  assert.match(sem, /NENHUMA NOTA FOI ENCONTRADA/);
+  assert.match(sem, /não escreva "a nota de <data>"/);
+  const com = montarPromptTurno({ plano, texto: "quero terminar", evidencia: "=== O QUE FOI CONSULTADO ===\n1. nota" });
+  assert.doesNotMatch(com, /NENHUMA NOTA FOI ENCONTRADA/);
+  const crise = montarPromptTurno({ plano: { ...plano, modo: "crise" }, texto: "x", evidencia: "" });
+  assert.doesNotMatch(crise, /NENHUMA NOTA FOI ENCONTRADA/);
+});
+
+test("planejador: mensagem de decisao sempre busca nas notas, mesmo se o modelo so pediu memoria", () => {
+  const texto = "Ta eae quero terminar com pantera oq vc acha";
+  const plano = sanearPlano({ modo: "pensar_junto", tamanho: "media", ferramentas: [{ nome: "buscar_memoria" }], consultas: ["Pantera"] }, { texto });
+  assert.ok(plano.ferramentas.some((f) => f.nome === "buscar_notas"), "buscar_notas tem que estar no plano");
+  assert.ok(plano.ferramentas.some((f) => f.nome === "buscar_memoria"));
+});
+
+test("planejador: cumprimento curto e crise nao gastam busca de notas", () => {
+  const oi = sanearPlano({ modo: "parceiro", ferramentas: [{ nome: "buscar_memoria" }] }, { texto: "oi" });
+  assert.equal(oi.ferramentas.some((f) => f.nome === "buscar_notas"), false);
+  const crise = sanearPlano({ modo: "escuta", ferramentas: [] }, { texto: "queria morrer, não aguento mais viver" });
+  assert.equal(crise.modo, "crise");
+  assert.equal(crise.ferramentas.some((f) => f.nome === "buscar_notas"), false);
+});
+
+test("apelido: 'Pantera' leva ao nome verdadeiro, so quando a nota fala de apelido", () => {
+  const nota = { resumo: "Apelido carinhoso que dou a Beatriz é Pantera.", texto_original: "" };
+  assert.deepEqual(nomesPorApelido([nota], ["Pantera", "relacionamento com Pantera"], "terminar com a Pantera"), ["Beatriz"]);
+  // nota que nao e de apelido nao dispara busca nenhuma
+  const bio = { resumo: "Carlos Souza nasceu em 7 de abril de 1990 e reside em Recife.", texto_original: "Meu nome é Carlos Souza" };
+  assert.deepEqual(nomesPorApelido([bio], ["nome"], "qual meu nome"), []);
+  // apelido de OUTRA pessoa (a consulta nao toca na nota) tambem nao
+  const outra = { resumo: "Apelido do meu irmão é Zeca.", texto_original: "" };
+  assert.deepEqual(nomesPorApelido([outra], ["Pantera"], "Pantera"), []);
+});
+
+/* cascata com a Groq de verdade ruim: nao pode chegar na tela */
+let contadorDeChaves = 0;
+async function comFetchPorProvedor({ sensenova, groq }, fn) {
+  const velho = globalThis.fetch;
+  const salvas = {};
+  for (const k of ["GEMINI_API_KEYS", "GEMINI_API_KEY", "GROQ_API_KEYS", "GROQ_API_KEY", "SENSENOVA_API_KEYS"]) { salvas[k] = process.env[k]; delete process.env[k]; }
+  process.env.GROQ_API_KEY = "gsk_teste_" + (++contadorDeChaves); process.env.SENSENOVA_API_KEYS = "k-cascata-" + contadorDeChaves;   // chave nova por teste: recusada/descanso e estado do modulo
+  const vistas = [];
+  globalThis.fetch = async (url) => { const u = String(url); vistas.push(u); return /groq/.test(u) ? groq() : sensenova(); };
+  try { return await fn(vistas); } finally {
+    globalThis.fetch = velho;
+    for (const [k, v] of Object.entries(salvas)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+test("cascata: Groq telegrafica e REPROVADA em vez de entregue; erro diz por que", async () => {
+  const plano = { ...planoPorHeuristica("me ajuda a estruturar o que falar com ela"), modo_anterior: null, carga_anterior: 0 };
+  await comFetchPorProvedor({
+    sensenova: () => new Response("{}", { status: 500 }),
+    groq: () => ok(TELEGRAFICA),
+  }, async () => {
+    await assert.rejects(gerarResposta({ prompt: "p", historico: [], plano }), (e) => {
+      assert.match(e.message, /groq: reprovada: lista telegráfica/);
+      return true;
+    });
+  });
+});
+
+test("cascata: SenseNova boa responde e a Groq nem e chamada", async () => {
+  const plano = { ...planoPorHeuristica("me ajuda a estruturar o que falar com ela"), modo_anterior: null, carga_anterior: 0 };
+  await comFetchPorProvedor({
+    sensenova: () => ok("Eu abriria leve, sem cobrar resposta na hora. Na nota de 25 de agosto você escreveu que ela some quando se estressa."),
+    groq: () => ok(TELEGRAFICA),
+  }, async (vistas) => {
+    const r = await gerarResposta({ prompt: "p", historico: [], plano });
+    assert.equal(r.meta.provedor, "sensenova");
+    assert.equal(vistas.some((u) => /groq/.test(u)), false);
+  });
+});
+
+test("cascata: SenseNova que inventa nota sem evidencia e reprovada e a proxima tenta", async () => {
+  const plano = { ...planoPorHeuristica("quero terminar com pantera o que vc acha"), modo_anterior: null, carga_anterior: 0 };
+  let n = 0;
+  await comFetchPorProvedor({
+    sensenova: () => { n++; return ok("Na nota de 12 de setembro você disse que ela anda distante."); },
+    groq: () => ok("Eu conversaria antes de decidir, com calma. Do que você me contou hoje, ainda existe carinho dos dois lados."),
+  }, async () => {
+    const r = await gerarResposta({ prompt: "p", historico: [], plano, semEvidencia: true });
+    assert.equal(r.meta.provedor, "groq");
+    assert.deepEqual(r.meta.falhas_antes, ["sensenova"]);
+    assert.match(r.meta.erros_antes[0], /citou nota que não foi consultada/);
+  });
+});
+
+/* ------------------------------------------------ corrida Gemini x SenseNova */
+
+const planoTeste = () => ({ ...planoPorHeuristica("me ajuda a decidir isso"), modo_anterior: null, carga_anterior: 0 });
+const BOA = "Eu pesaria o que você me contou hoje com o que anotou em agosto. O ponto principal é outro: você ainda não disse o que quer.";
+
+test("corrida: Gemini lento perde pra SenseNova que entra em paralelo depois do atraso", async () => {
+  await comFetchPorProvedor({ sensenova: () => ok(BOA), groq: () => ok(TELEGRAFICA) }, async (vistas) => {
+    const t0 = Date.now();
+    const r = await gerarResposta({ prompt: "p", historico: [], plano: planoTeste() }, {
+      temGeminiFn: () => true, atrasoSensenovaMs: 40,
+      gerarGemini: () => new Promise(() => {}),            // Gemini que nunca responde
+    });
+    assert.equal(r.meta.provedor, "sensenova");
+    assert.ok(Date.now() - t0 < 3000, "nao esperou o Gemini");
+    assert.equal(vistas.some((u) => /groq/.test(u)), false);
+  });
+});
+
+test("corrida: Gemini bom e rapido vence e a SenseNova nem parte", async () => {
+  await comFetchPorProvedor({ sensenova: () => ok("nao devia ser chamada"), groq: () => ok(TELEGRAFICA) }, async (vistas) => {
+    const r = await gerarResposta({ prompt: "p", historico: [], plano: planoTeste() }, {
+      temGeminiFn: () => true, atrasoSensenovaMs: 5000,
+      gerarGemini: async () => ({ dados: BOA, meta: { provedor: "gemini", modelo: "g" } }),
+    });
+    assert.equal(r.meta.provedor, "gemini");
+    assert.equal(vistas.length, 0);
+  });
+});
+
+test("corrida: Gemini que falha ou escreve mal entrega a vez pra SenseNova na hora", async () => {
+  await comFetchPorProvedor({ sensenova: () => ok(BOA), groq: () => ok(TELEGRAFICA) }, async () => {
+    const quebrado = await gerarResposta({ prompt: "p", historico: [], plano: planoTeste() }, {
+      temGeminiFn: () => true, atrasoSensenovaMs: 60000,
+      gerarGemini: async () => { throw new Error("429 quota"); },
+    });
+    assert.equal(quebrado.meta.provedor, "sensenova");
+    assert.match(quebrado.meta.erros_antes[0], /gemini: 429 quota/);
+
+    const ruim = await gerarResposta({ prompt: "p", historico: [], plano: planoTeste() }, {
+      temGeminiFn: () => true, atrasoSensenovaMs: 60000,
+      gerarGemini: async () => ({ dados: TELEGRAFICA, meta: { provedor: "gemini" } }),
+    });
+    assert.equal(ruim.meta.provedor, "sensenova");
+    assert.match(ruim.meta.erros_antes[0], /gemini: reprovada/);
+  });
 });

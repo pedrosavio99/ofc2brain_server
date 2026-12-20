@@ -109,6 +109,12 @@ const PEDIDO_SEGUIR =
   "Devem abrir caminhos DIFERENTES (aprofundar, ligar com outra coisa, virar ação). Não repita a pergunta que você fez. Se não houver continuação boa, omita. " +
   "Os atalhos não fazem parte da resposta: nunca os mencione no texto.";
 
+const BLOCO_SEM_EVIDENCIA =
+  "=== NENHUMA NOTA FOI ENCONTRADA PARA ESTA MENSAGEM ===\n" +
+  "Você NÃO leu nota nenhuma agora. Por isso: não escreva \"a nota de <data>\", \"você anotou\" nem cite registro, data ou número do passado. " +
+  "Use só o que a pessoa disse nesta conversa e as memórias acima. Se faltar contexto que mudaria seu conselho, diga o que falta em uma frase, " +
+  "sem inventar, e dê mesmo assim a sua posição com o que existe.";
+
 /** A fala anterior do cerebro terminou em pergunta? Puro. */
 export function terminouEmPergunta(texto) {
   return /\?["')\]*_\s]*$/.test(String(texto || "").trim());
@@ -133,7 +139,9 @@ export function montarPromptTurno({ agora = new Date(), tracos = [], panorama = 
     blocoDeMemorias(memoriasBase, memoriasRelacionadas),
     // em crise, o retrato geral da base so distrai
     m.id === "crise" ? "" : blocoDoPanorama(panorama),
-    evidencia,
+    /* Sem nenhuma evidencia o modelo fraco PREENCHE o buraco: ja citou "a nota
+       de 12 de setembro" que nao existia. Dizer o que falta e o que impede. */
+    evidencia || (m.id === "crise" ? "" : BLOCO_SEM_EVIDENCIA),
     instrucaoDoModo({ modo: m.id, secundario: plano.modo_secundario, tamanho: plano.tamanho, ponte }),
     /* Regra determinista, nao pedido: o modelo repete o padrao do proprio
        historico (reacao + pergunta), e dizer "evite perguntas" no sistema nao
@@ -199,84 +207,192 @@ export function limparResposta(bruto) {
   return t.replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/* Orcamento do /responder (a Vercel mata a funcao em 60s, ver vercel.json). A
-   reserva final recebe o que sobrar dele; a Groq nao pode comer tudo. */
+/* Orcamento do /responder (a Vercel mata a funcao em 60s, ver vercel.json). Cada
+   etapa da cascata recebe o que sobrar dele. */
 const ORCAMENTO_RESPOSTA_MS = Number(process.env.ORCAMENTO_RESPOSTA_MS) || 55000;
 const TETO_GROQ_RESPOSTA_MS = Number(process.env.TETO_GROQ_RESPOSTA_MS) || 22000;
-const MIN_RESERVA_MS = 9000;
+const MIN_RESERVA_MS = 9000;      // menos que isso a SenseNova nem comeca
+const FOLGA_PARA_GROQ_MS = 5000;  // a Groq (3 a 5s) ainda cabe depois da SenseNova
+const ATRASO_SENSENOVA_MS = Number(process.env.ATRASO_SENSENOVA_MS) || 20000;   // Gemini passou disso: a SenseNova parte junto
 
 /** Cada etapa que falhou, numa linha, pro erro final dizer o que aconteceu. Pura. */
 export function resumoDasFalhas(falhas) {
   return falhas.map((f) => `${f.provedor}: ${String((f.erro && f.erro.message) || f.erro || "sem texto").replace(/\s+/g, " ").slice(0, 120)}`).join(" | ");
 }
 
+/* ------------------------------------------------------- guarda de qualidade */
+
+const sem = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/* "a nota de 12 de setembro", "voce anotou em 25/08", "anotacao de novembro" */
+const RE_CITA_NOTA = /\b(nota|notas|anotacao|anotacoes|anotou|anotei|anotado|registrou|registrei|guardou|escreveu)\b[^.\n]{0,70}?\b(\d{1,2}\s*(\/\s*\d{1,2}|de [a-z]+)|janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|semana passada|mes passado)\b/;
+
 /**
- * Gera a resposta em CASCATA: Gemini (texto livre, pensamento conforme o modo),
- * depois Groq, depois SenseNova. A SenseNova e a ultima porque raciocina antes
- * de responder (13 a 25s), mas e a que sobra quando as cotas das outras acabam.
- * Lanca so se as tres falharem.
+ * A resposta presta? Devolve o motivo da reprovacao, ou null. Pura.
+ *
+ * Existe porque modelo fraco NAO avisa que foi mal: a Groq (gpt-oss) respondeu
+ * numa lista de frases "Quero..., Quero...", falando COMO a pessoa, terminou
+ * com "FIM" e, sem nenhuma nota na evidencia, citou "a nota de 12 de setembro"
+ * que nao existe. Entregar isso e pior que pedir pra tentar de novo.
+ */
+export function respostaRuim(texto, { semEvidencia = false } = {}) {
+  const t = String(texto || "").trim();
+  if (!t) return "texto vazio";
+  const linhas = t.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (linhas.filter((l) => /^quero\b/i.test(l)).length >= 3) return "lista telegráfica (linhas começando com \"Quero\")";
+  if (/\bFIM\W*$/.test(t)) return "terminou com FIM";
+  if (semEvidencia && RE_CITA_NOTA.test(sem(t))) return "citou nota que não foi consultada";
+  return null;
+}
+
+/**
+ * Gera a resposta em CASCATA, do que escreve melhor pro que escreve pior:
+ *   1. Gemini    texto livre, pensamento conforme o modo. Medido: 25 a 30s, e
+ *                uma vez 98s (a Vercel mata a funcao em 60s).
+ *   2. SenseNova flash (flash-lite como seguro). Mediu bem: humana, usa as notas
+ *                com data, tem posicao. Raciocina antes, entao leva 15 a 30s.
+ *                Entra assim que o Gemini falha OU passa de ATRASO_SENSENOVA_MS,
+ *                em PARALELO (a primeira resposta aprovada vence).
+ *   3. Groq      ULTIMO recurso, so quando as duas acima acabaram. Medido com a
+ *                mesma entrada: gpt-oss escreve em lista telegrafica e fala como
+ *                a pessoa; qwen3.8 sai picotado.
+ * Toda resposta passa por respostaRuim(): reprovada, conta como falha. So
+ * lanca se tudo falhar (a tela mostra o erro em vez de texto ruim).
+ * @param {{prompt:string, historico:object[], plano:object, semEvidencia?:boolean}} p
+ * @param {object} [deps] injecao pra teste: { gerarGemini, temGeminiFn, atrasoSensenovaMs }
  * @returns {Promise<{texto:string, seguir:string[], meta:object}>}
  */
-export async function gerarResposta({ prompt, historico, plano }) {
+export function gerarResposta({ prompt, historico, plano, semEvidencia = false }, deps = {}) {
+  const gerarGemini = deps.gerarGemini || gerarTextoDetalhado;
+  const geminiLigado = (deps.temGeminiFn || temGemini)();
+  const atrasoSensenova = deps.atrasoSensenovaMs ?? ATRASO_SENSENOVA_MS;
+
   const inicio = Date.now();
   const falhas = [];
   const modo = resolverModo(plano.modo);
   const maxTokens = tokensDoTurno(plano.modo, plano.tamanho);
   const sensivel = ehSensivel(modo.id);
-  const finalizar = (bruto, meta) => {
+  const restante = () => ORCAMENTO_RESPOSTA_MS - (Date.now() - inicio);
+
+  /** Limpa, confere e devolve a resposta pronta, ou null (e anota por que). */
+  const aceitar = (provedor, bruto, meta) => {
     const { texto, seguir } = extrairSeguir(limparResposta(bruto), { manter: !sensivel });
-    return texto ? { texto, seguir, meta: { ...meta, falhas_antes: falhas.map((f) => f.provedor) } } : null;
+    const motivo = respostaRuim(texto, { semEvidencia });
+    if (motivo) {
+      falhas.push({ provedor, erro: "reprovada: " + motivo });
+      console.warn(`[conversa] ${provedor} reprovado (${motivo})`);
+      return null;
+    }
+    return {
+      texto, seguir,
+      meta: {
+        ...meta,
+        falhas_antes: falhas.map((f) => f.provedor),
+        erros_antes: falhas.map((f) => `${f.provedor}: ${String((f.erro && f.erro.message) || f.erro).replace(/\s+/g, " ").slice(0, 100)}`),
+      },
+    };
   };
 
-  if (temGemini()) {
-    try {
-      const g = await gerarTextoDetalhado(SISTEMA, prompt, {
+  return new Promise((resolve, reject) => {
+    let encerrado = false;
+    let relogioSensenova = null;
+    let relogioFim = null;
+    // "espera" ainda nao comecou, "voo" em andamento, "fim" acabou (ou foi pulada)
+    const estado = { gemini: geminiLigado ? "voo" : "fim", sensenova: "espera", groq: "espera" };
+
+    const erroFinal = (extra = "") => {
+      const e = new Error("Nenhum modelo conseguiu responder com qualidade. " + resumoDasFalhas(falhas) + extra);
+      e.falhas = [...falhas];
+      return e;
+    };
+    const encerrar = (ok, erro) => {
+      if (encerrado) return;
+      encerrado = true;
+      clearTimeout(relogioSensenova); clearTimeout(relogioFim);
+      if (ok) resolve(ok); else reject(erro);
+    };
+    /** Uma etapa acabou. Aprovada: fim. Senao, ve o que falta lancar. */
+    const terminou = (nome, ok) => {
+      estado[nome] = "fim";
+      if (ok) return encerrar(ok);
+      avancar();
+    };
+
+    function lancarSensenova() {
+      if (estado.sensenova !== "espera" || encerrado) return;
+      estado.sensenova = "voo";
+      // a Groq (3 a 5s) ainda precisa caber depois
+      const teto = restante() - FOLGA_PARA_GROQ_MS;
+      if (teto < MIN_RESERVA_MS) {
+        falhas.push({ provedor: "sensenova", erro: `sem tempo (${Math.round(Math.max(0, teto) / 1000)}s de orcamento)` });
+        return terminou("sensenova", null);
+      }
+      chamarSensenovaTexto(SISTEMA, prompt, {
+        temperatura: Math.min(modo.temp, 0.85), mensagens: historico, maxTokens: Math.min(maxTokens, 4096), tetoMs: teto,
+      }).then((s) => {
+        if (encerrado) return;
+        terminou("sensenova", aceitar("sensenova", s.dados, { ...s.meta, reserva: true }));
+      }, (e) => {
+        if (encerrado) return;
+        falhas.push({ provedor: "sensenova", erro: e });
+        console.warn("[conversa] sensenova falhou: " + e.message);
+        terminou("sensenova", null);
+      });
+    }
+
+    function lancarGroq() {
+      if (estado.groq !== "espera" || encerrado) return;
+      estado.groq = "voo";
+      // tentativas: 1 de proposito (cada rodada pode dormir 60s com as chaves em descanso)
+      const teto = Math.min(TETO_GROQ_RESPOSTA_MS, restante());
+      if (teto < 3000) {
+        falhas.push({ provedor: "groq", erro: "sem tempo" });
+        return terminou("groq", null);
+      }
+      comTeto(chatTextoDetalhado(SISTEMA, prompt, {
+        temperatura: Math.min(modo.temp, 0.8), mensagens: historico, tentativas: 1,
+        maxTokens: Math.min(maxTokens, 4096),
+        raciocinio: modo.pensamento === "HIGH" ? "high" : modo.pensamento === "LOW" ? "low" : "medium",
+      }), teto, "groq").then((q) => {
+        if (encerrado) return;
+        terminou("groq", aceitar("groq", q.dados, { ...q.meta, reserva: true }));
+      }, (e) => {
+        if (encerrado) return;
+        falhas.push({ provedor: "groq", erro: e });
+        console.warn("[conversa] groq falhou: " + e.message);
+        terminou("groq", null);
+      });
+    }
+
+    function avancar() {
+      if (encerrado) return;
+      // SenseNova assim que o Gemini saiu do jogo (falhou, reprovou ou nao existe)
+      if (estado.gemini !== "voo") lancarSensenova();
+      // Groq so quando as outras duas acabaram
+      if (estado.gemini !== "voo" && estado.sensenova === "fim") lancarGroq();
+      if (estado.gemini === "fim" && estado.sensenova === "fim" && estado.groq === "fim") encerrar(null, erroFinal());
+    }
+
+    // o orcamento acabou: o que estiver em voo e abandonado
+    relogioFim = setTimeout(() => encerrar(null, erroFinal(" | tempo esgotado")), Math.max(1000, restante()));
+    // Gemini lento: a SenseNova parte em paralelo, sem esperar ele falhar
+    relogioSensenova = setTimeout(lancarSensenova, atrasoSensenova);
+
+    if (geminiLigado) {
+      Promise.resolve().then(() => gerarGemini(SISTEMA, prompt, {
         temperatura: modo.temp, mensagens: historico, maxTokens,
         modelos: modelosDaConversa(), pensamento: modo.pensamento,
+      })).then((g) => {
+        if (encerrado) return;
+        terminou("gemini", aceitar("gemini", g.dados, g.meta));
+      }, (e) => {
+        if (encerrado) return;
+        falhas.push({ provedor: "gemini", erro: e });
+        console.warn("[conversa] gemini falhou, entra a SenseNova: " + e.message);
+        terminou("gemini", null);
       });
-      const ok = finalizar(g.dados, g.meta);
-      if (ok) return ok;
-      falhas.push({ provedor: "gemini", erro: "texto vazio" });
-      console.warn("[conversa] gemini devolveu texto vazio, caindo pro groq");
-    } catch (e) {
-      falhas.push({ provedor: "gemini", erro: e });
-      console.warn("[conversa] gemini falhou, caindo pro groq: " + e.message);
+    } else {
+      avancar();
     }
-  }
-
-  /* tentativas: 1 de proposito: cada rodada pode dormir ate 60s com as chaves
-     em descanso. Aqui e melhor falhar rapido e cair pra reserva. */
-  try {
-    const q = await comTeto(chatTextoDetalhado(SISTEMA, prompt, {
-      temperatura: modo.temp, mensagens: historico, tentativas: 1,
-      maxTokens: Math.min(maxTokens, 4096),
-      raciocinio: modo.pensamento === "HIGH" ? "high" : modo.pensamento === "LOW" ? "low" : "medium",
-    }), TETO_GROQ_RESPOSTA_MS, "groq");
-    const ok = finalizar(q.dados, q.meta);
-    if (ok) return ok;
-    falhas.push({ provedor: "groq", erro: "texto vazio" });
-  } catch (e) {
-    falhas.push({ provedor: "groq", erro: e });
-    console.warn("[conversa] groq falhou, caindo pra SenseNova: " + e.message);
-  }
-
-  // reserva final: o que sobrou do orcamento. Sem tempo util, falha logo e avisa.
-  const sobra = ORCAMENTO_RESPOSTA_MS - (Date.now() - inicio);
-  if (sobra >= MIN_RESERVA_MS) {
-    try {
-      const s = await chamarSensenovaTexto(SISTEMA, prompt, {
-        temperatura: Math.min(modo.temp, 0.85), mensagens: historico, maxTokens: Math.min(maxTokens, 4096), tetoMs: sobra,
-      });
-      const ok = finalizar(s.dados, { ...s.meta, reserva: true });
-      if (ok) return ok;
-      falhas.push({ provedor: "sensenova", erro: "texto vazio" });
-    } catch (e) {
-      falhas.push({ provedor: "sensenova", erro: e });
-      console.warn("[conversa] sensenova falhou: " + e.message);
-    }
-  } else {
-    falhas.push({ provedor: "sensenova", erro: `sem tempo (${Math.round(Math.max(0, sobra) / 1000)}s de orcamento)` });
-  }
-
-  throw new Error("Nenhum modelo conseguiu responder. " + resumoDasFalhas(falhas));
+  });
 }

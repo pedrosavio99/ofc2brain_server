@@ -39,7 +39,9 @@ const FOLGA_RACIOCINIO = 8000;      // tokens extras para o modelo pensar antes 
 const TIMEOUT_JSON_MS = 35000;      // igual ao que o Trabalho ja usava
 const TIMEOUT_TEXTO_MS = 45000;     // resposta longa de conversa
 const HEDGE_JSON_MS = 9000;         // sem resposta ate aqui, a proxima tentativa parte em paralelo
-const HEDGE_TEXTO_MS = 12000;
+// O flash leva 17 a 30s e e o que escreve bem; o lite (13s) e mais seco. So chama o lite se o
+// flash passou de 28s (ou falhou): senao o lite ganharia a corrida e a conversa perderia qualidade.
+const HEDGE_TEXTO_MS = 28000;
 const TETO_TOTAL_PADRAO_MS = 40000; // quem chama passa o que sobrou do orcamento
 const DESCANSO_LIMITE_MS = 20000;
 const MIN_PARA_TENTAR_MS = 4000;
@@ -121,8 +123,7 @@ export function montarMensagens(sistema, prompt, historico) {
   ];
 }
 
-async function umaChamada(chave, modelo, { mensagens, temperatura, maxTokens, json }, limiteMs) {
-  const controlador = new AbortController();
+async function umaChamada(chave, modelo, { mensagens, temperatura, maxTokens, json }, limiteMs, controlador = new AbortController()) {
   const relogio = setTimeout(() => controlador.abort(), Math.min(json ? TIMEOUT_JSON_MS : TIMEOUT_TEXTO_MS, limiteMs));
   try {
     const corpo = {
@@ -219,6 +220,7 @@ function executar({ mensagens, temperatura, maxTokens, json, tetoTotalMs, hedgeM
     let encerrado = false;
     let ultimoErro = null;
     let relogioEscalonado = null;
+    const controladores = new Set();   // pra cancelar as perdedoras quando uma vencer
 
     const falhar = () => {
       encerrado = true;
@@ -239,14 +241,19 @@ function executar({ mensagens, temperatura, maxTokens, json, tetoTotalMs, hedgeM
 
       const c = fila[proximo++];
       emVoo++;
-      umaChamada(c.chave, c.modelo, pedido, restante).then((valor) => {
+      const controlador = new AbortController();
+      controladores.add(controlador);
+      umaChamada(c.chave, c.modelo, pedido, restante, controlador).then((valor) => {
         if (encerrado) return;
         encerrado = true;
         clearTimeout(relogioEscalonado);
+        // quem perdeu a corrida nao precisa gastar token nem segurar a funcao
+        for (const outro of controladores) if (outro !== controlador) outro.abort();
         ponteiro = c.idx + 1;
         resolve({ valor, modelo: c.modelo, chave: c.idx + 1, totalChaves: chaves.length });
       }).catch((err) => {
         emVoo--;
+        if (encerrado) return;   // perdedora cancelada: nao e erro, nao polui o log
         ultimoErro = err;
         if (err.limiteAtingido) {
           descanso.set(marca(c.chave, c.modelo), Date.now() + DESCANSO_LIMITE_MS);

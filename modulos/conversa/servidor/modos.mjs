@@ -131,7 +131,10 @@ export const MODOS = {
     instrucao:
       "Papel: sparring de decisão. Tenha opinião e diga qual. Traga o custo ou risco que a pessoa talvez não viu. " +
       "Se as notas ou memórias se contradizem, ou contradizem o que ela diz agora, aponte (com a data). " +
-      "Considere o contraponto mais forte antes de concluir. Termine tomando posição, não devolvendo a pergunta.",
+      "Considere o contraponto mais forte antes de concluir. Termine tomando posição, não devolvendo a pergunta. " +
+      "Se a decisão é sobre uma relação, família, saúde ou o rumo da vida da pessoa, a escolha é DELA: dê a sua leitura do que as notas e a conversa mostram, " +
+      "o que pesa de cada lado e o que ainda não está claro, e diga pra onde você inclina e por quê, mas nunca declare 'a decisão certa' nem mande ela terminar, ficar ou largar. " +
+      "O que você entrega é clareza pra ela decidir, não a decisão pronta. Atribua a ela só o que ela disse ou anotou.",
   },
   execucao: {
     id: "execucao",

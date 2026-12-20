@@ -26,7 +26,7 @@ import * as clickup from "../../trabalho/servidor/clickup.mjs";
 import { resumoDoRadar } from "../../trendradar/servidor/coleta.mjs";
 import { gerarEmbeddings } from "../../../src/embeddings.js";
 import * as banco from "./banco.mjs";
-import { buscarNotas, montarTsQuery } from "./busca.mjs";
+import { buscarNotas, montarTsQuery, nomesPorApelido } from "./busca.mjs";
 import { buscarMemorias } from "./memoria.mjs";
 import { formatarNota, corta } from "./recuperacao.mjs";
 import { ESPEC, NOMES_FERRAMENTAS, sanearArgs } from "./ferramentas-spec.mjs";
@@ -81,6 +81,22 @@ async function buscar_notas(args, ctx) {
   const consultas = args.consultas && args.consultas.length ? args.consultas : (ctx.plano && ctx.plano.consultas) || [];
   const pergunta = (ctx.plano && ctx.plano.pergunta) || ctx.texto || consultas[0] || "";
   const r = await buscarNotas({ consultas, pergunta, embed: ctx.embed });
+
+  /* Segundo passo: a nota achada pode ser a do APELIDO ("Pantera" = Beatriz). Busca
+     pelo nome verdadeiro e junta o que vier, sem repetir. Falha aqui nao derruba. */
+  const nomes = nomesPorApelido(r.fortes, consultas, pergunta);
+  if (nomes.length) {
+    try {
+      const extra = await buscarNotas({ consultas: nomes, pergunta, embed: ctx.embed });
+      const jaTem = new Set([...r.fortes, ...r.fracas].map((n) => n.id));
+      const novas = extra.fortes.filter((n) => !jaTem.has(n.id));
+      r.fortes = [...r.fortes, ...novas].slice(0, 12);
+      r.total += novas.length;
+      r.apelido = nomes;
+    } catch (e) {
+      console.warn("[conversa] busca por apelido falhou: " + e.message);
+    }
+  }
   const todas = [...r.fortes, ...r.fracas];
   if (!todas.length) return { ...vazio("Busquei nas notas guardadas e não achei nada sobre isso."), meta: { fortes: 0, total: r.total, areas: [] } };
 
@@ -100,7 +116,7 @@ async function buscar_notas(args, ctx) {
     vazio: false,
     ids: todas.map((n) => n.id),
     meta: {
-      fortes: r.fortes.length, total: r.total, rerank: r.rerank, hibrido: r.hibrido,
+      fortes: r.fortes.length, total: r.total, rerank: r.rerank, hibrido: r.hibrido, apelido: r.apelido || null,
       areas: [...new Set(r.fortes.map((n) => n.area).filter(Boolean))],
       resumos: r.fortes.slice(0, 5).map((n) => ({ resumo: n.resumo, area: n.area, criado_em: dataCurta(n.criado_em) })),
     },
