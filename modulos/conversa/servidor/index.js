@@ -38,6 +38,10 @@ router.get("/", (_req, res) => {
   res.sendFile(PAGINA);
 });
 
+router.get("/diario", (_req, res) => {
+  res.set("Cache-Control", "no-store").sendFile(path.join(PUBLICO, "diario.html"));
+});
+
 router.use(express.static(PUBLICO, { fallthrough: true, maxAge: 0 }));
 
 /* Dados. Tudo que comecar com /api cai no roteador do modulo. As rotas de LLM

@@ -26,6 +26,7 @@ import { memorizar, invalidarCache, memoriaDisponivel } from "./memoria.mjs";
 import { gerarSugestoes } from "./sugestoes.mjs";
 import { montarPromptTurno, historicoParaMensagens, gerarResposta, perguntasSeguidas } from "./resposta.mjs";
 import { ESPEC } from "./ferramentas-spec.mjs";
+import { rotearDiario } from "./diario.mjs";
 
 const SISTEMA_RAPIDA = `Você é o segundo cérebro da pessoa e acabou de receber uma mensagem dela. A resposta de verdade ainda está sendo pensada e chega daqui a alguns segundos. Seu trabalho é segurar a conversa nesse meio tempo, como gente faz.
 
@@ -90,6 +91,10 @@ export async function rotear(req, url) {
     };
     return { status: b.ok ? "ok" : "degradado", modulo: "conversa", banco: b, memorias: memoriaDisponivel(), llm };
   }
+
+  // ---- diario (submodulo) ----
+  const doDiario = await rotearDiario(req.method, rota, url, corpo);
+  if (doDiario !== undefined) return doDiario;
 
   // ---- as ferramentas que o cerebro pode consultar (mesma lista do MCP) ----
   if (req.method === "GET" && rota === "/ferramentas") {

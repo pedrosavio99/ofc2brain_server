@@ -11,11 +11,13 @@
 
 import duolingo from "./provedores/duolingo.mjs";
 import treino from "../../treino/servidor/meta.mjs";
+import diario from "../../conversa/servidor/diario-meta.mjs";
 
 // A ordem aqui e a ordem no balao.
 const PROVEDORES = [
   duolingo,
   treino,
+  diario,
 ];
 
 // Mesmo fuso dos modulos treino e conversa. Sem isso, das 21h em diante o

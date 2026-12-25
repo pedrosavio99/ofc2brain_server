@@ -7,6 +7,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { diaDoDiario, sanearNotas, diaValido, estadoDoDia, metaDoEstado } from "../servidor/diario-regras.mjs";
+import { ehPublico } from "../../../src/acesso.js";
 
 import { detectarCrise, transicao, instrucaoDoModo, resolverModo, ehSensivel, tokensDoTurno, MODOS } from "../servidor/modos.mjs";
 import { planoPorHeuristica, sanearPlano, aplicarRegrasFixas, ultimoModo, resumirHistorico } from "../servidor/planejador.mjs";
@@ -807,4 +809,35 @@ test("corrida: Gemini que falha ou escreve mal entrega a vez pra SenseNova na ho
     assert.equal(ruim.meta.provedor, "sensenova");
     assert.match(ruim.meta.erros_antes[0], /gemini: reprovada/);
   });
+});
+
+/* ----------------------------------------------------------------- diario */
+
+test("diário: antes das 4h ainda é o dia anterior", () => {
+  assert.equal(diaDoDiario(new Date("2026-03-10T05:00:00Z")), "2026-03-09"); // 02h no Brasil
+  assert.equal(diaDoDiario(new Date("2026-03-10T08:00:00Z")), "2026-03-10"); // 05h
+});
+
+test("diário: no máximo 3 notas, sem nota vazia, data nunca futura", () => {
+  const nota = (texto, data) => ({ texto, data });
+  const longo = "Almocei com Fulano e combinamos revisar o plano.";
+  const r = sanearNotas({ notas: [nota("curta"), nota(longo, "2026-03-09"), nota(longo, "2027-01-01"), nota(longo, "xx"), nota(longo)] }, "2026-03-10");
+  assert.deepEqual(r.map((n) => n.data), ["2026-03-09", "2026-03-10", "2026-03-10"]);
+  assert.equal(sanearNotas({ notas: [nota(longo), nota(longo)] }, "2026-03-10", 1).length, 1);
+  assert.deepEqual(sanearNotas(null, "2026-03-10"), []);
+  assert.equal(diaValido("2026-01-01", "2026-03-10"), "2026-03-10");
+  assert.equal(diaValido("2026-03-08", "2026-03-10"), "2026-03-08");
+});
+
+test("diário: estado do dia alimenta a meta", () => {
+  const fala = (ordem) => ({ ordem, papel: "pessoa", meta: {} });
+  const bloco = (ordem, ...status) => ({ ordem, papel: "cerebro", meta: { diario: { candidatas: status.map((s) => ({ status: s })) } } });
+  assert.equal(estadoDoDia([]), "vazio");
+  assert.equal(estadoDoDia([fala(2)]), "aberto");
+  assert.equal(estadoDoDia([fala(2), bloco(3, "pendente")]), "escolhendo");
+  assert.equal(estadoDoDia([fala(2), bloco(3, "guardada", "descartada")]), "fechado");
+  assert.equal(estadoDoDia([fala(2), bloco(3, "guardada"), fala(4)]), "aberto");
+  assert.equal(metaDoEstado("fechado").estado, "feita");
+  assert.equal(ehPublico("/conversa/diario"), true);
+  assert.equal(ehPublico("/conversa/api/diario"), false);
 });

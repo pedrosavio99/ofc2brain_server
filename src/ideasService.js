@@ -117,7 +117,7 @@ async function hidratarCandidatas(cands) {
  * Processa um novo texto de ponta a ponta e ja salva o objeto completo.
  * @param {string} texto
  */
-export async function criarIdeiaAutomaticamente(texto) {
+export async function criarIdeiaAutomaticamente(texto, opcoes = {}) {
   if (!texto || !texto.trim()) {
     throw new Error("Campo 'texto' e obrigatorio.");
   }
@@ -137,7 +137,11 @@ export async function criarIdeiaAutomaticamente(texto) {
   const userPrompt = montarUserPrompt({ texto, hojeISO, candidatas: candidatasComScore });
   // raciocinio "low": classificar nota nao precisa do modelo "pensando" longamente
   // antes de responder; o campo so e enviado a modelos gpt-oss (ver groqClient).
-  const analise = await chatJSON(SYSTEM_PROMPT, userPrompt, { raciocinio: "low" });
+  // opcoes.analisar: quem chama pode trazer o proprio modelo (ex: com reserva)
+  const analise = opcoes.analisar
+    ? await opcoes.analisar(SYSTEM_PROMPT, userPrompt)
+    : await chatJSON(SYSTEM_PROMPT, userPrompt, { raciocinio: "low" });
+  const tipo = opcoes.tipo || analise.tipo || "ideia";
 
   // 4. junta o score (calculado localmente) com o motivo (explicado pelo LLM)
   const scorePorId = new Map(candidatasComScore.map((c) => [c.id, c.score]));
@@ -154,12 +158,18 @@ export async function criarIdeiaAutomaticamente(texto) {
     texto_original: texto,
     resumo: analise.resumo,
     area: analise.area,
-    tags: analise.tags || [],
-    tipo: analise.tipo || "ideia",
-    data_evento: analise.tipo === "lembrete_evento" ? analise.data_evento : null,
+    // a tag de quem chamou vale sobre a mesma tag com acento vinda do modelo
+    tags: [
+      ...(analise.tags || []).filter((t) => !(opcoes.tagsExtras || []).includes(
+        String(t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase())),
+      ...(opcoes.tagsExtras || []),
+    ],
+    tipo,
+    data_evento: tipo === "lembrete_evento" ? analise.data_evento : null,
     relacionados,
     embedding,
-    criado_em: new Date().toISOString(),
+    // opcoes.criadoEm: nota datada pelo dia do acontecimento (diario)
+    criado_em: opcoes.criadoEm ? new Date(opcoes.criadoEm).toISOString() : new Date().toISOString(),
   };
 
   await db.salvar(novaIdeia);

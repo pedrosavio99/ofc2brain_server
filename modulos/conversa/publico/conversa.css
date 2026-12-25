@@ -348,3 +348,26 @@ html {
 }
 .cv-seguir-btn:hover { border-color: var(--acento); }
 .cv-seguir-btn:active { background: var(--superficie-2); }
+
+/* ===================== diário ===================== */
+/* o botao "encerrar" ocupa o rodape, entao a coluna divide a tela por flex */
+.cv-diario { display: flex; flex-direction: column; height: 100dvh; margin: 0; padding: 0; }
+.cv-diario .cv-corpo { flex: 1; min-height: 0; height: auto; width: 100%; box-sizing: border-box; }
+.cv-diario .cv-bolha.cerebro { white-space: pre-wrap; }
+.cv-encerrar { display: block; margin: 0 auto 8px; }
+.cv-encerrar[hidden] { display: none; }
+.cv-nota {
+  display: grid; gap: 8px; padding: 12px;
+  background: var(--superficie); border: 1px solid var(--separador);
+  border-left: 3px solid var(--acento); border-radius: 14px;
+}
+.cv-nota textarea, .cv-nota input {
+  box-sizing: border-box; background: var(--superficie-2); color: var(--texto);
+  border: 1px solid var(--separador); border-radius: 10px; font: inherit; padding: 8px 10px;
+}
+.cv-nota textarea { width: 100%; min-height: 130px; line-height: 1.5; font-size: 15px; resize: vertical; }
+.cv-nota-pe { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.cv-nota-pe label { font-size: 13px; color: var(--texto-2); }
+.cv-nota-acoes { display: flex; gap: 8px; margin-left: auto; }
+.cv-nota.decidida { opacity: .6; border-left-color: var(--sucesso); }
+.cv-nota.decidida p { margin: 0; font-size: 14.5px; line-height: 1.5; }
